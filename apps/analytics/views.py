@@ -36,7 +36,8 @@ class StudentOverviewView(APIView):
         enrollments = CourseEnrollment.objects.filter(student=user)
         video_progress = VideoWatchProgress.objects.filter(student=user)
         pdf_progress = PDFReadProgress.objects.filter(student=user)
-        cbt_attempts = CBTAttempt.objects.filter(student=user, status='submitted')
+        # Timed-out tests are scored too, so they count towards the average.
+        cbt_attempts = CBTAttempt.objects.filter(student=user).exclude(status='in_progress')
 
         return Response({
             'enrollments': {

@@ -167,3 +167,14 @@ class CbtTestCase(TestCase):
         empty = CBTExam.objects.create(course=self.course, title='Empty')
         self.assertEqual(self.client.post(f'/api/cbt/{empty.id}/start/').status_code, 400)
         self.assertFalse(CBTAttempt.objects.filter(exam=empty).exists())
+
+    def test_overview_averages_every_finished_test(self):
+        first = self._start()['id']
+        self._answer(first, 'B')
+        self._post(first, 'submit')
+        second = self._start()['id']
+        self._expire(second)
+        self._post(second, 'submit')
+        self._start()  # still running: must not count
+        cbt = self.client.get('/api/analytics/overview/').data['cbt']
+        self.assertEqual((cbt['total_attempts'], cbt['average_score']), (2, 25.0))
