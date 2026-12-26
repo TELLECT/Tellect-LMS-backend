@@ -1,4 +1,7 @@
 from datetime import timedelta
+from django.contrib.auth import get_user_model
+from django.db import transaction
+from django.db.models import Max
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.views import APIView
@@ -14,17 +17,50 @@ from .serializers import CBTExamSerializer, QuestionSerializer, CBTAttemptSerial
 MAX_ATTEMPTS_PER_EXAM = 5
 
 
+# Allows for a slow network: answers and submits are accepted this long after
+# the countdown the student sees has reached zero.
+GRACE = timedelta(minutes=1)
+
+
+def _deadline(attempt):
+    return attempt.started_at + timedelta(minutes=attempt.exam.duration_minutes or 60) + GRACE
+
+
 def _get_active_attempt_or_timeout(attempt):
     """Enforce duration server-side. Auto time-out expired attempts."""
-    if attempt.status != 'in_progress':
-        return attempt, False
-    duration = attempt.exam.duration_minutes or 60
-    deadline = attempt.started_at + timedelta(minutes=duration + 1)  # 1 min grace
-    if timezone.now() > deadline:
-        _calculate_and_submit(attempt, timed_out=True)
-        attempt.refresh_from_db()
-        return attempt, True
+    if attempt.status == 'in_progress' and timezone.now() > _deadline(attempt):
+        return _calculate_and_submit(attempt, timed_out=True), True
     return attempt, False
+
+
+def _locked_attempt(request, attempt_id):
+    """The student's own attempt, locked so that answers and submits sent at
+    the same moment are handled one at a time. Call inside a transaction."""
+    return (
+        CBTAttempt.objects.select_for_update(of=('self',))
+        .select_related('exam')
+        .filter(pk=attempt_id, student=request.user)
+        .first()
+    )
+
+
+def _attempt_not_found():
+    return Response({'error': 'Attempt not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+
+def _already_submitted():
+    return Response({'error': 'This test has already been submitted.'}, status=status.HTTP_409_CONFLICT)
+
+
+def _result(message, attempt):
+    return Response({
+        'message': message,
+        'score': attempt.score,
+        'correct_answers': attempt.correct_answers,
+        'total_questions': attempt.total_questions,
+        'passed': attempt.score >= attempt.exam.pass_score,
+        'attempt': CBTAttemptSerializer(attempt).data,
+    })
 
 
 class CbtHomeView(APIView):
@@ -53,7 +89,7 @@ class CourseExamsView(APIView):
     def get(self, request, course_id):
         if not is_enrolled(request.user, course_id):
             return Response({'error': 'Enroll in the course to view exams.'}, status=status.HTTP_403_FORBIDDEN)
-        exams = CBTExam.objects.filter(course_id=course_id, is_active=True)
+        exams = CBTExam.objects.filter(course_id=course_id, is_active=True).order_by('id')
         paginator = PageNumberPagination()
         page = paginator.paginate_queryset(exams, request)
         data = CBTExamSerializer(page if page is not None else exams, many=True).data
@@ -73,16 +109,25 @@ class ExamDetailView(APIView):
         if not is_enrolled(request.user, exam.course_id):
             return Response({'error': 'Enroll in the course to view this exam.'}, status=status.HTTP_403_FORBIDDEN)
         data = CBTExamSerializer(exam).data
-        # Never expose correct answers or total in detail for students.
-        attempts = CBTAttempt.objects.filter(student=request.user, exam=exam).exclude(status='in_progress').count()
-        data['attempts_used'] = attempts
-        data['attempts_left'] = max(0, MAX_ATTEMPTS_PER_EXAM - attempts)
+        attempts = CBTAttempt.objects.filter(student=request.user, exam=exam)
+        active = attempts.filter(status='in_progress').first()
+        if active:
+            active, timed_out = _get_active_attempt_or_timeout(active)
+            if timed_out:
+                active = None
+        finished = attempts.exclude(status='in_progress')
+        used = finished.count()
+        data['attempts_used'] = used
+        data['attempts_left'] = max(0, MAX_ATTEMPTS_PER_EXAM - used)
+        data['best_score'] = finished.aggregate(best=Max('score'))['best']
+        data['has_active_attempt'] = active is not None
         return Response(data)
 
 
 class StartExamView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @transaction.atomic
     def post(self, request, exam_id):
         try:
             exam = CBTExam.objects.select_related('course').get(pk=exam_id, is_active=True)
@@ -91,12 +136,15 @@ class StartExamView(APIView):
         if not is_enrolled(request.user, exam.course_id):
             return Response({'error': 'Enroll in the course to take this exam.'}, status=status.HTTP_403_FORBIDDEN)
 
+        # Two taps on Start must not create two attempts.
+        get_user_model().objects.select_for_update().get(pk=request.user.pk)
+
         existing = CBTAttempt.objects.filter(student=request.user, exam=exam, status='in_progress').first()
         if existing:
             existing, timed_out = _get_active_attempt_or_timeout(existing)
             if timed_out:
                 return Response({'message': 'Previous attempt timed out.', 'attempt': CBTAttemptSerializer(existing).data})
-            questions = Question.objects.filter(exam=exam).order_by('order')
+            questions = Question.objects.filter(exam=exam).order_by('order', 'id')
             data = CBTAttemptSerializer(existing).data
             data['questions'] = QuestionSerializer(questions, many=True).data
             return Response(data)
@@ -105,14 +153,18 @@ class StartExamView(APIView):
         if used >= MAX_ATTEMPTS_PER_EXAM:
             return Response({'error': 'Maximum attempts reached.'}, status=status.HTTP_403_FORBIDDEN)
 
+        questions = list(Question.objects.filter(exam=exam).order_by('order', 'id'))
+        if not questions:
+            return Response({'error': 'This exam has no questions yet.'}, status=status.HTTP_400_BAD_REQUEST)
+
         attempt = CBTAttempt.objects.create(
             student=request.user,
             exam=exam,
-            total_questions=exam.questions.count()
+            total_questions=len(questions)
         )
-        questions = Question.objects.filter(exam=exam).order_by('order')
-        for q in questions:
-            QuestionAnswer.objects.create(attempt=attempt, question=q)
+        QuestionAnswer.objects.bulk_create(
+            [QuestionAnswer(attempt=attempt, question=q) for q in questions]
+        )
 
         data = CBTAttemptSerializer(attempt).data
         data['questions'] = QuestionSerializer(questions, many=True).data
@@ -134,14 +186,19 @@ class AttemptDetailView(APIView):
 class SaveAnswerView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @transaction.atomic
     def post(self, request, attempt_id):
-        try:
-            attempt = CBTAttempt.objects.select_related('exam').get(pk=attempt_id, student=request.user, status='in_progress')
-        except CBTAttempt.DoesNotExist:
-            return Response({'error': 'Active attempt not found.'}, status=status.HTTP_404_NOT_FOUND)
+        attempt = _locked_attempt(request, attempt_id)
+        if attempt is None:
+            return _attempt_not_found()
+        if attempt.status != 'in_progress':
+            return _already_submitted()
         attempt, timed_out = _get_active_attempt_or_timeout(attempt)
         if timed_out:
-            return Response({'error': 'Time expired. Attempt auto-submitted.'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {'error': 'Time is up. Your test has been submitted.'},
+                status=status.HTTP_409_CONFLICT,
+            )
 
         question_id = request.data.get('question_id')
         selected_option = request.data.get('selected_option')
@@ -155,7 +212,7 @@ class SaveAnswerView(APIView):
 
         try:
             question = Question.objects.get(pk=question_id, exam=attempt.exam)
-        except Question.DoesNotExist:
+        except (Question.DoesNotExist, TypeError, ValueError):
             return Response({'error': 'Question not found.'}, status=status.HTTP_404_NOT_FOUND)
 
         QuestionAnswer.objects.update_or_create(
@@ -170,14 +227,14 @@ def _calculate_and_submit(attempt, timed_out=False):
     answers = QuestionAnswer.objects.filter(attempt=attempt)
     correct = answers.filter(is_correct=True).count()
     total = attempt.total_questions or answers.count()
-    score = int((correct / total * 100)) if total > 0 else 0
-    time_taken = int((timezone.now() - attempt.started_at).total_seconds())
+    # An expired attempt may only be noticed days later. It ended at its deadline.
+    ended_at = min(timezone.now(), _deadline(attempt))
 
     attempt.correct_answers = correct
     attempt.total_questions = total
-    attempt.score = score
-    attempt.time_taken_seconds = time_taken
-    attempt.submitted_at = timezone.now()
+    attempt.score = int(correct / total * 100) if total > 0 else 0
+    attempt.time_taken_seconds = int((ended_at - attempt.started_at).total_seconds())
+    attempt.submitted_at = ended_at
     attempt.status = 'timed_out' if timed_out else 'submitted'
     attempt.save()
     return attempt
@@ -186,11 +243,17 @@ def _calculate_and_submit(attempt, timed_out=False):
 class SubmitExamView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @transaction.atomic
     def post(self, request, attempt_id):
-        try:
-            attempt = CBTAttempt.objects.select_related('exam').get(pk=attempt_id, student=request.user, status='in_progress')
-        except CBTAttempt.DoesNotExist:
-            return Response({'error': 'Active attempt not found.'}, status=status.HTTP_404_NOT_FOUND)
+        attempt = _locked_attempt(request, attempt_id)
+        if attempt is None:
+            return _attempt_not_found()
+        if attempt.status != 'in_progress':
+            return _already_submitted()
+        attempt, timed_out = _get_active_attempt_or_timeout(attempt)
+        if timed_out:
+            # Too late, but every answer saved in time still counts.
+            return _result('Time was up. Your saved answers were submitted.', attempt)
 
         attempt = _calculate_and_submit(attempt)
         passed = attempt.score >= attempt.exam.pass_score
@@ -200,34 +263,21 @@ class SubmitExamView(APIView):
             f'{attempt.exam.title}: {attempt.score}% ({"passed" if passed else "failed"}).',
             notification_type='success' if passed else 'info',
         )
-        return Response({
-            'message': 'Exam submitted.',
-            'score': attempt.score,
-            'correct_answers': attempt.correct_answers,
-            'total_questions': attempt.total_questions,
-            'passed': passed,
-            'attempt': CBTAttemptSerializer(attempt).data,
-        })
+        return _result('Exam submitted.', attempt)
 
 
 class AutoSubmitExamView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @transaction.atomic
     def post(self, request, attempt_id):
-        try:
-            attempt = CBTAttempt.objects.select_related('exam').get(pk=attempt_id, student=request.user, status='in_progress')
-        except CBTAttempt.DoesNotExist:
-            return Response({'error': 'Active attempt not found.'}, status=status.HTTP_404_NOT_FOUND)
-
+        attempt = _locked_attempt(request, attempt_id)
+        if attempt is None:
+            return _attempt_not_found()
+        if attempt.status != 'in_progress':
+            return _already_submitted()
         attempt = _calculate_and_submit(attempt, timed_out=True)
-        return Response({
-            'message': 'Exam timed out and submitted.',
-            'score': attempt.score,
-            'correct_answers': attempt.correct_answers,
-            'total_questions': attempt.total_questions,
-            'passed': attempt.score >= attempt.exam.pass_score,
-            'attempt': CBTAttemptSerializer(attempt).data,
-        })
+        return _result('Exam timed out and submitted.', attempt)
 
 
 class CreateExamView(APIView):
