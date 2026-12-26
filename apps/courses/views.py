@@ -40,6 +40,9 @@ class CourseViewSet(viewsets.ModelViewSet):
     def get_permissions(self):
         if self.action in ['list', 'retrieve']:
             permission_classes = [AllowAny]
+        elif self.action in ['enroll', 'unenroll']:
+            # This method replaces the permissions given on @action.
+            permission_classes = [IsAuthenticated]
         else:
             permission_classes = [IsInstructorOrAdmin]
         return [permission() for permission in permission_classes]

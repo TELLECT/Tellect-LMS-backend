@@ -99,7 +99,10 @@ class UpdateWatchProgressView(APIView):
         if watched_seconds < 0 or watched_seconds > 24 * 3600:
             return Response({'error': 'Invalid watched_seconds.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        is_completed = video.duration_seconds > 0 and watched_seconds >= video.duration_seconds * 0.9
+        # Once completed, always completed: watching again starts from zero.
+        is_completed = (
+            video.duration_seconds > 0 and watched_seconds >= video.duration_seconds * 0.9
+        ) or VideoWatchProgress.objects.filter(student=request.user, video=video, is_completed=True).exists()
 
         progress, _ = VideoWatchProgress.objects.update_or_create(
             student=request.user,

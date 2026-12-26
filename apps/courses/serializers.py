@@ -33,9 +33,26 @@ class CourseSerializer(serializers.ModelSerializer):
 
 class CourseDetailSerializer(CourseSerializer):
     sections = CourseSectionSerializer(many=True, read_only=True)
+    enrollment = serializers.SerializerMethodField()
 
     class Meta(CourseSerializer.Meta):
-        fields = CourseSerializer.Meta.fields + ['sections']
+        fields = CourseSerializer.Meta.fields + ['sections', 'enrollment']
+
+    def get_enrollment(self, course):
+        """The caller's own progress, or null when not enrolled or signed out."""
+        request = self.context.get('request')
+        if not request or not request.user.is_authenticated:
+            return None
+        enrollment = CourseEnrollment.objects.filter(student=request.user, course=course).first()
+        if enrollment is None:
+            return None
+        return {
+            'progress_percentage': enrollment.progress_percentage,
+            'is_completed': enrollment.is_completed,
+            'completed_lessons': list(
+                enrollment.lesson_progress.filter(is_completed=True).order_by('lesson_id').values_list('lesson_id', flat=True)
+            ),
+        }
 
 class CourseEnrollmentSerializer(serializers.ModelSerializer):
     course = CourseSerializer(read_only=True)
