@@ -196,7 +196,10 @@ class LoginView(APIView):
 
 
 class LogoutView(APIView):
-    permission_classes = [IsAuthenticated]
+    # Holding the refresh token is enough to cancel it. Requiring a live access
+    # token too would leave it working when that has expired.
+    authentication_classes = []
+    permission_classes = [AllowAny]
 
     def post(self, request):
         refresh_token = request.data.get('refresh')
@@ -239,7 +242,13 @@ class ChangePasswordView(APIView):
             return Response({'error': 'Old password is incorrect.'}, status=status.HTTP_400_BAD_REQUEST)
         request.user.set_password(serializer.validated_data['new_password'])
         request.user.save(update_fields=['password'])
-        return Response({'message': 'Password changed successfully.'})
+        # The change ended every login, this one included, so renew this one.
+        refresh = RefreshToken.for_user(request.user)
+        return Response({
+            'message': 'Password changed successfully.',
+            'access': str(refresh.access_token),
+            'refresh': str(refresh),
+        })
 
 
 class DeleteAccountView(APIView):

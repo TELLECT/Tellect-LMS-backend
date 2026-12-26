@@ -1,6 +1,7 @@
 from django.test import TestCase, override_settings
+from django.core.cache import cache
 from django.urls import reverse
-from rest_framework.test import APIClient
+from rest_framework.test import APIClient, APITestCase
 from rest_framework import status
 from apps.authentication.models import User, OTPVerification
 
@@ -122,3 +123,73 @@ class AuthenticationTestCase(TestCase):
         # Reusing the refresh token must now fail (rotated/blacklisted).
         r2 = self.client.post(reverse('auth-token-refresh'), {'refresh': refresh}, format='json')
         self.assertIn(r2.status_code, (status.HTTP_400_BAD_REQUEST, status.HTTP_401_UNAUTHORIZED))
+
+
+class PasswordAndSessionTests(APITestCase):
+    OLD = 'Str0ng!Passw0rd-xyz'
+    NEW = 'An0ther!Passw0rd-abc'
+
+    def setUp(self):
+        cache.clear()  # rate limits
+        self.user = User.objects.create_user(
+            email='pw@example.com', password=self.OLD, full_name='Pw', is_verified=True)
+
+    def _login(self, password=None):
+        return self.client.post(
+            reverse('auth-login'), {'email': 'pw@example.com', 'password': password or self.OLD}, format='json')
+
+    def _profile_status(self, access):
+        return self.client.get(reverse('auth-profile'), HTTP_AUTHORIZATION=f'Bearer {access}').status_code
+
+    def _refresh(self, refresh):
+        return self.client.post(reverse('auth-token-refresh'), {'refresh': refresh}, format='json')
+
+    def _change(self, access, old, new):
+        return self.client.post(
+            reverse('auth-password-change'),
+            {'old_password': old, 'new_password': new, 'confirm_password': new},
+            format='json', HTTP_AUTHORIZATION=f'Bearer {access}')
+
+    def test_changing_password_keeps_this_login_and_ends_others(self):
+        here, other = self._login().data, self._login().data
+        other = self._refresh(other['refresh']).data  # a rotated session, as real phones have
+        reply = self._change(here['access'], self.OLD, self.NEW)
+        self.assertEqual(reply.status_code, 200)
+        self.assertEqual(self._profile_status(reply.data['access']), 200)
+        renewed = self._refresh(reply.data['refresh']).data
+        self.assertEqual(self._profile_status(renewed['access']), 200)
+
+        self.assertEqual(self._profile_status(other['access']), 401)
+        again = self._refresh(other['refresh'])
+        self.assertTrue(again.status_code == 401 or self._profile_status(again.data['access']) == 401)
+        self.assertEqual(self._login().status_code, 401)
+        self.assertEqual(self._login(self.NEW).status_code, 200)
+
+    def test_wrong_old_password_changes_nothing(self):
+        access = self._login().data['access']
+        self.assertEqual(self._change(access, 'wrong', self.NEW).status_code, 400)
+        self.assertEqual(self._profile_status(access), 200)
+
+    def test_reset_ends_existing_logins(self):
+        access = self._login().data['access']
+        self.client.post(reverse('auth-password-reset'), {'email': 'pw@example.com'}, format='json')
+        code = OTPVerification.objects.get(user=self.user).code
+        reply = self.client.post(reverse('auth-password-reset-confirm'), {
+            'email': 'pw@example.com', 'otp': code, 'new_password': self.NEW, 'confirm_password': self.NEW,
+        }, format='json')
+        self.assertEqual(reply.status_code, 200)
+        self.assertEqual(self._profile_status(access), 401)
+        self.assertEqual(self._login(self.NEW).status_code, 200)
+
+    def test_logout_works_with_an_expired_access_token(self):
+        refresh = self._login().data['refresh']
+        reply = self.client.post(
+            reverse('auth-logout'), {'refresh': refresh}, format='json', HTTP_AUTHORIZATION='Bearer expired')
+        self.assertEqual(reply.status_code, 200)
+        self.assertEqual(self._refresh(refresh).status_code, 401)
+
+    def test_deleted_account_cannot_be_used(self):
+        access = self._login().data['access']
+        self.client.delete(reverse('auth-delete'), HTTP_AUTHORIZATION=f'Bearer {access}')
+        self.assertEqual(self._profile_status(access), 401)
+        self.assertEqual(self._login().status_code, 401)
