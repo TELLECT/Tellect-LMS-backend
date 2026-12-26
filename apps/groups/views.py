@@ -2,10 +2,19 @@ from rest_framework import status
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.pagination import PageNumberPagination
 from apps.pdfs.models import PDFReadProgress
 from apps.cbt.models import CBTAttempt
 from .models import StudyGroup, GroupMembership
 from .serializers import StudyGroupSerializer, StudyGroupCreateSerializer, GroupMembershipSerializer
+
+
+def _is_member(user, group):
+    return GroupMembership.objects.filter(group=group, student=user).exists()
+
+
+def _is_group_admin(user, group):
+    return GroupMembership.objects.filter(group=group, student=user, role='admin').exists()
 
 
 class GroupListView(APIView):
@@ -13,7 +22,12 @@ class GroupListView(APIView):
 
     def get(self, request):
         groups = StudyGroup.objects.filter(is_active=True)
-        return Response(StudyGroupSerializer(groups, many=True).data)
+        paginator = PageNumberPagination()
+        page = paginator.paginate_queryset(groups, request)
+        serializer = StudyGroupSerializer(page if page is not None else groups, many=True)
+        if page is not None:
+            return paginator.get_paginated_response(serializer.data)
+        return Response(serializer.data)
 
     def post(self, request):
         serializer = StudyGroupCreateSerializer(data=request.data)
@@ -62,6 +76,28 @@ class LeaveGroupView(APIView):
         return Response({'message': 'Left group successfully.'})
 
 
+class RemoveMemberView(APIView):
+    """Group admins can remove members."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        try:
+            group = StudyGroup.objects.get(pk=pk, is_active=True)
+        except StudyGroup.DoesNotExist:
+            return Response({'error': 'Group not found.'}, status=status.HTTP_404_NOT_FOUND)
+        if not _is_group_admin(request.user, group) and request.user.role != 'ADMIN':
+            return Response({'error': 'Only group admins can remove members.'}, status=status.HTTP_403_FORBIDDEN)
+        user_id = request.data.get('user_id')
+        if not user_id:
+            return Response({'error': 'user_id is required.'}, status=status.HTTP_400_BAD_REQUEST)
+        if int(user_id) == request.user.id:
+            return Response({'error': 'Use leave instead of removing yourself.'}, status=status.HTTP_400_BAD_REQUEST)
+        deleted, _ = GroupMembership.objects.filter(group=group, student_id=user_id).delete()
+        if not deleted:
+            return Response({'error': 'Member not found.'}, status=status.HTTP_404_NOT_FOUND)
+        return Response({'message': 'Member removed.'})
+
+
 class MembersProgressView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -71,13 +107,18 @@ class MembersProgressView(APIView):
         except StudyGroup.DoesNotExist:
             return Response({'error': 'Group not found.'}, status=status.HTTP_404_NOT_FOUND)
 
+        # Privacy fix: only members (or platform admin) can see peer progress,
+        # and emails are never exposed.
+        if not _is_member(request.user, group) and request.user.role != 'ADMIN':
+            return Response({'error': 'Join the group to view member progress.'}, status=status.HTTP_403_FORBIDDEN)
+
         members_data = []
         for membership in group.memberships.select_related('student'):
             student = membership.student
             pdf_progress = PDFReadProgress.objects.filter(student=student)
             recent_attempts = CBTAttempt.objects.filter(student=student, status='submitted').order_by('-submitted_at')[:5]
             members_data.append({
-                'student': {'id': student.id, 'full_name': student.full_name, 'email': student.email},
+                'student': {'id': student.id, 'full_name': student.full_name},
                 'role': membership.role,
                 'pdf_stats': {
                     'total_pdfs_read': pdf_progress.filter(is_completed=True).count(),

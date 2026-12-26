@@ -6,10 +6,12 @@ from django_filters.rest_framework import DjangoFilterBackend
 from apps.authentication.permissions import IsInstructorOrAdmin
 from .models import Category, Course, CourseSection, Lesson, CourseEnrollment, LessonProgress
 from .serializers import (
-    CategorySerializer, CourseSerializer, CourseDetailSerializer, 
+    CategorySerializer, CourseSerializer, CourseDetailSerializer,
     CourseSectionSerializer, LessonSerializer, CourseEnrollmentSerializer,
     LessonProgressSerializer
 )
+from .progress import recalc_enrollment_progress
+
 
 class CategoryViewSet(viewsets.ModelViewSet):
     queryset = Category.objects.all()
@@ -29,7 +31,7 @@ class CourseViewSet(viewsets.ModelViewSet):
     filterset_fields = ['category', 'is_published']
     search_fields = ['title', 'description']
     ordering_fields = ['created_at', 'price']
-    
+
     def get_serializer_class(self):
         if self.action == 'retrieve':
             return CourseDetailSerializer
@@ -54,9 +56,7 @@ class CourseViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated])
     def enroll(self, request, pk=None):
         course = self.get_object()
-        
-        # Payment integration required for non-free courses. 
-        # For MVP we allow direct enrollment logic assuming it's free or handled separately.
+
         if course.price > 0:
             return Response({'error': 'Payment required to enroll in this course.'}, status=status.HTTP_402_PAYMENT_REQUIRED)
 
@@ -65,17 +65,74 @@ class CourseViewSet(viewsets.ModelViewSet):
             return Response({'message': 'Already enrolled.'}, status=status.HTTP_200_OK)
         return Response({'message': 'Enrolled successfully.', 'enrollment': CourseEnrollmentSerializer(enrollment).data}, status=status.HTTP_201_CREATED)
 
+    @action(detail=True, methods=['delete'], permission_classes=[IsAuthenticated])
+    def unenroll(self, request, pk=None):
+        course = self.get_object()
+        deleted, _ = CourseEnrollment.objects.filter(student=request.user, course=course).delete()
+        if not deleted:
+            return Response({'error': 'Not enrolled.'}, status=status.HTTP_404_NOT_FOUND)
+        return Response({'message': 'Unenrolled successfully.'}, status=status.HTTP_200_OK)
+
 
 class CourseSectionViewSet(viewsets.ModelViewSet):
-    queryset = CourseSection.objects.all()
+    queryset = CourseSection.objects.select_related('course').all()
     serializer_class = CourseSectionSerializer
-    permission_classes = [IsInstructorOrAdmin]
+
+    def get_permissions(self):
+        # Students need to READ curriculum; only staff can WRITE.
+        if self.action in ['list', 'retrieve']:
+            permission_classes = [IsAuthenticated]
+        else:
+            permission_classes = [IsInstructorOrAdmin]
+        return [permission() for permission in permission_classes]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        user = self.request.user
+        if user.is_authenticated and getattr(user, 'role', None) in ('ADMIN', 'INSTRUCTOR'):
+            return qs
+        # Students: only sections of published courses (ideally enrolled; keep published for preview).
+        return qs.filter(course__is_published=True, course__is_active=True)
 
 
 class LessonViewSet(viewsets.ModelViewSet):
-    queryset = Lesson.objects.all()
+    queryset = Lesson.objects.select_related('section__course').all()
     serializer_class = LessonSerializer
-    permission_classes = [IsInstructorOrAdmin]
+
+    def get_permissions(self):
+        if self.action in ['list', 'retrieve', 'complete']:
+            permission_classes = [IsAuthenticated]
+        else:
+            permission_classes = [IsInstructorOrAdmin]
+        return [permission() for permission in permission_classes]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        user = self.request.user
+        if user.is_authenticated and getattr(user, 'role', None) in ('ADMIN', 'INSTRUCTOR'):
+            return qs
+        return qs.filter(section__course__is_published=True, section__course__is_active=True)
+
+    @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated])
+    def complete(self, request, pk=None):
+        lesson = self.get_object()
+        course_id = lesson.section.course_id
+        try:
+            enrollment = CourseEnrollment.objects.get(student=request.user, course_id=course_id)
+        except CourseEnrollment.DoesNotExist:
+            # Instructors/admins previewing don't need enrollment.
+            if getattr(request.user, 'role', None) in ('ADMIN', 'INSTRUCTOR'):
+                return Response({'message': 'Preview mode - no enrollment tracked.'})
+            return Response({'error': 'Enroll in the course first.'}, status=status.HTTP_403_FORBIDDEN)
+        lp, _ = LessonProgress.objects.get_or_create(enrollment=enrollment, lesson=lesson)
+        lp.is_completed = True
+        lp.save(update_fields=['is_completed'])
+        recalc_enrollment_progress(enrollment)
+        return Response({
+            'message': 'Lesson marked complete.',
+            'progress_percentage': enrollment.progress_percentage,
+            'is_completed': enrollment.is_completed,
+        })
 
 
 class MyCoursesViewSet(viewsets.ReadOnlyModelViewSet):

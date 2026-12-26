@@ -62,18 +62,29 @@ class User(AbstractBaseUser, PermissionsMixin):
 
 
 class OTPVerification(models.Model):
+    PURPOSE_CHOICES = [
+        ('verify', 'Email verification'),
+        ('reset', 'Password reset'),
+    ]
+
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='otp')
     code = models.CharField(max_length=6)
     created_at = models.DateTimeField(auto_now_add=True)
     is_used = models.BooleanField(default=False)
+    attempts = models.PositiveIntegerField(default=0)
+    purpose = models.CharField(max_length=10, choices=PURPOSE_CHOICES, default='verify')
+    last_sent_at = models.DateTimeField(default=timezone.now)
 
     class Meta:
         app_label = 'authentication'
 
     def is_valid(self):
+        from datetime import timedelta
         if self.is_used:
             return False
-        expiry = self.created_at + timezone.timedelta(minutes=10)
+        if self.attempts >= 5:
+            return False
+        expiry = self.created_at + timedelta(minutes=10)
         return timezone.now() < expiry
 
     def __str__(self):

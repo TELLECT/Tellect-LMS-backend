@@ -42,4 +42,9 @@ urlpatterns = [
     path('api/analytics/', include('apps.analytics.urls')),
     path('api/announcements/', include('apps.announcements.urls')),
     path('api/support/', include('apps.support.urls')),
-] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+]
+
+# Serve user-uploaded media via Django only in DEBUG. In production use S3
+# signed URLs / a CDN - never expose MEDIA_ROOT directly.
+if settings.DEBUG:
+    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

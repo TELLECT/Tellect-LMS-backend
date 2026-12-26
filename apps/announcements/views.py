@@ -27,20 +27,26 @@ class AnnouncementListView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
+        from rest_framework.pagination import PageNumberPagination
         now = timezone.now()
-        announcements = Announcement.objects.filter(is_published=True)
+        announcements = Announcement.objects.filter(is_published=True).order_by('-created_at')
         announcements = announcements.filter(
             models_q_expired(now)
         )
         if request.user.is_authenticated:
-            role = request.user.role
+            role = getattr(request.user, 'role', None)
             if role == 'STUDENT':
                 announcements = announcements.filter(target_audience__in=['ALL', 'STUDENTS'])
             elif role == 'INSTRUCTOR':
                 announcements = announcements.filter(target_audience__in=['ALL', 'INSTRUCTORS'])
         else:
             announcements = announcements.filter(target_audience='ALL')
-        return Response(AnnouncementSerializer(announcements, many=True).data)
+        paginator = PageNumberPagination()
+        page = paginator.paginate_queryset(announcements, request)
+        serializer = AnnouncementSerializer(page if page is not None else announcements, many=True)
+        if page is not None:
+            return paginator.get_paginated_response(serializer.data)
+        return Response(serializer.data)
 
 
 def models_q_expired(now):
@@ -54,7 +60,25 @@ class AnnouncementCreateView(APIView):
     def post(self, request):
         serializer = AnnouncementSerializer(data=request.data)
         if serializer.is_valid():
-            serializer.save(author=request.user)
+            announcement = serializer.save(author=request.user)
+            # Fan-out notification to matching audience (missing feature).
+            try:
+                from apps.authentication.models import User
+                from apps.notifications.utils import create_notification
+                audience = announcement.target_audience
+                qs = User.objects.filter(is_active=True, is_verified=True)
+                if audience == 'STUDENTS':
+                    qs = qs.filter(role='STUDENT')
+                elif audience == 'INSTRUCTORS':
+                    qs = qs.filter(role='INSTRUCTOR')
+                for u in qs.iterator(chunk_size=500):
+                    create_notification(
+                        u, f'New announcement: {announcement.title}',
+                        (announcement.content or '')[:200],
+                        notification_type='info',
+                    )
+            except Exception:
+                pass
             return Response(serializer.data, status=status.HTTP_201_CREATED)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 

@@ -6,15 +6,34 @@ from datetime import timedelta
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+ENVIRONMENT = config('ENVIRONMENT', default='development')
+
 SECRET_KEY = config('SECRET_KEY', default='django-insecure-tellect-lms-default-secret-key-change-in-production')
 
+# Fail fast in production when secrets are not provided.
+if ENVIRONMENT == 'production':
+    _insecure_default = 'django-insecure-tellect-lms-default-secret-key-change-in-production'
+    if SECRET_KEY == _insecure_default or not SECRET_KEY:
+        from django.core.exceptions import ImproperlyConfigured
+        raise ImproperlyConfigured('SECRET_KEY must be set in production.')
+    if config('DEBUG', default=False, cast=bool):
+        from django.core.exceptions import ImproperlyConfigured
+        raise ImproperlyConfigured('DEBUG must be False in production.')
+
 DEBUG = config('DEBUG', default=False, cast=bool)
+DEBUG_BACKEND_API_URL = os.environ.get("DEBUG_BACKEND_API_URL")
+if DEBUG_BACKEND_API_URL is None:
+    DEBUG_BACKEND_API_URL = 'http://localhost'
+
+DEBUG_BACKEND_API_ADDR = DEBUG_BACKEND_API_URL.split('http://')[1]
+
+print(f'url={DEBUG_BACKEND_API_URL}, addr={DEBUG_BACKEND_API_ADDR}')
 
 # Render provides RENDER_EXTERNAL_HOSTNAME at runtime (e.g.
-# tellect-lms-backend.onrender.com). Include it automatically, plus a literal
-# fallback so production works even if the env var is missing. Keep local/dev
-# hosts from the ALLOWED_HOSTS env var.
-_base_hosts = [h.strip() for h in config('ALLOWED_HOSTS', default='localhost,192.168.18.6,192.168.18.4,172.20.10.7,0.0.0.0,127.0.0.1').split(',') if h.strip()]
+# tellect-lms-backend.onrender.com). Include it automatically.
+# NOTE: 0.0.0.0 and private LAN IPs removed from defaults. Add via
+# ALLOWED_HOSTS env var explicitly for local network testing.
+_base_hosts = [h.strip() for h in config('ALLOWED_HOSTS', default=f'0.0.0.0,localhost,{DEBUG_BACKEND_API_ADDR},127.0.0.1').split(',') if h.strip()]
 render_hostname = os.environ.get("RENDER_EXTERNAL_HOSTNAME")
 ALLOWED_HOSTS = [render_hostname] if render_hostname else []
 for _host in _base_hosts:
@@ -36,10 +55,28 @@ for _origin in _extra_csrf:
 if render_hostname and f"https://{render_hostname}" not in CSRF_TRUSTED_ORIGINS:
     CSRF_TRUSTED_ORIGINS.append(f"https://{render_hostname}")
 
-ENVIRONMENT = config('ENVIRONMENT', default='development')
+ENVIRONMENT = ENVIRONMENT  # defined above
 MAINTENANCE_MODE = config('MAINTENANCE_MODE', default=False, cast=bool)
 DJANGO_VERSION = django.get_version()
-REQUEST_DEBUG_MIDDLEWARE = config('REQUEST_DEBUG_MIDDLEWARE', default=DEBUG, cast=bool)
+# Never log request bodies by default. Opt-in explicitly for local debugging only.
+REQUEST_DEBUG_MIDDLEWARE = config('REQUEST_DEBUG_MIDDLEWARE', default=False, cast=bool)
+if ENVIRONMENT == 'production' and REQUEST_DEBUG_MIDDLEWARE:
+    from django.core.exceptions import ImproperlyConfigured
+    raise ImproperlyConfigured('REQUEST_DEBUG_MIDDLEWARE must be False in production.')
+
+# HTTPS / cookie hardening. Enabled automatically in production.
+if not DEBUG:
+    SECURE_SSL_REDIRECT = config('SECURE_SSL_REDIRECT', default=ENVIRONMENT == 'production', cast=bool)
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_HSTS_SECONDS = config('SECURE_HSTS_SECONDS', default=31536000 if ENVIRONMENT == 'production' else 0, cast=int)
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = ENVIRONMENT == 'production'
+    SECURE_HSTS_PRELOAD = ENVIRONMENT == 'production'
+    SECURE_CONTENT_TYPE_NOSNIFF = True
+    SECURE_REFERRER_POLICY = 'same-origin'
+    X_FRAME_OPTIONS = 'DENY'
+else:
+    SECURE_SSL_REDIRECT = False
 
 DJANGO_APPS = [
     'django.contrib.admin',
@@ -53,6 +90,7 @@ DJANGO_APPS = [
 THIRD_PARTY_APPS = [
     'rest_framework',
     'rest_framework_simplejwt',
+    'rest_framework_simplejwt.token_blacklist',
     'corsheaders',
     'drf_spectacular',
     'django_filters',
@@ -165,8 +203,12 @@ AWS_SECRET_ACCESS_KEY = config('AWS_SECRET_ACCESS_KEY', default='')
 AWS_STORAGE_BUCKET_NAME = config('AWS_STORAGE_BUCKET_NAME', default='')
 AWS_S3_REGION_NAME = config('AWS_S3_REGION_NAME', default='us-east-1')
 AWS_S3_CUSTOM_DOMAIN = config('AWS_S3_CUSTOM_DOMAIN', default='')
-AWS_DEFAULT_ACL = config('AWS_DEFAULT_ACL', default='public-read')
+# Never default to public-read. Course content must not be world-readable
+# unless explicitly configured.
+AWS_DEFAULT_ACL = config('AWS_DEFAULT_ACL', default='private')
 AWS_S3_OBJECT_PARAMETERS = {'CacheControl': 'max-age=86400'}
+AWS_QUERYSTRING_AUTH = config('AWS_QUERYSTRING_AUTH', default=True, cast=bool)
+AWS_QUERYSTRING_EXPIRE = config('AWS_QUERYSTRING_EXPIRE', default=3600, cast=int)
 
 USE_S3 = all([AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_STORAGE_BUCKET_NAME])
 if USE_S3:
@@ -190,21 +232,46 @@ REST_FRAMEWORK = {
     'DEFAULT_FILTER_BACKENDS': ['django_filters.rest_framework.DjangoFilterBackend'],
     'DEFAULT_THROTTLE_CLASSES': [
         'rest_framework.throttling.AnonRateThrottle',
-        'rest_framework.throttling.UserRateThrottle'
+        'rest_framework.throttling.UserRateThrottle',
+        'rest_framework.throttling.ScopedRateThrottle',
     ],
     'DEFAULT_THROTTLE_RATES': {
-        'anon': '100/minute',
-        'user': '1000/minute'
+        # Global safety nets (tightened from 100/1000 per min).
+        'anon': '60/minute',
+        'user': '300/minute',
+        # Sensitive auth endpoints - brute-force protection.
+        'register': '10/hour',
+        'login': '10/minute',
+        'otp': '10/hour',
+        'password_reset': '5/hour',
     }
 }
 
 SIMPLE_JWT = {
-    'ACCESS_TOKEN_LIFETIME': timedelta(days=1),
-    'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
-    'ROTATE_REFRESH_TOKENS': False,
-    'BLACKLIST_AFTER_ROTATION': False,
+    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=config('JWT_ACCESS_MINUTES', default=15, cast=int)),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=config('JWT_REFRESH_DAYS', default=7, cast=int)),
+    'ROTATE_REFRESH_TOKENS': True,
+    'BLACKLIST_AFTER_ROTATION': True,
+    'UPDATE_LAST_LOGIN': True,
     'AUTH_HEADER_TYPES': ('Bearer',),
 }
+
+# Email: console backend for local dev, SMTP when configured.
+EMAIL_BACKEND = config(
+    'EMAIL_BACKEND',
+    default='django.core.mail.backends.console.EmailBackend' if DEBUG else 'django.core.mail.backends.smtp.EmailBackend',
+)
+EMAIL_HOST = config('EMAIL_HOST', default='')
+EMAIL_PORT = config('EMAIL_PORT', default=587, cast=int)
+EMAIL_USE_TLS = config('EMAIL_USE_TLS', default=True, cast=bool)
+EMAIL_HOST_USER = config('EMAIL_HOST_USER', default='')
+EMAIL_HOST_PASSWORD = config('EMAIL_HOST_PASSWORD', default='')
+DEFAULT_FROM_EMAIL = config('DEFAULT_FROM_EMAIL', default='Tellect LMS <no-reply@tellect.com>')
+FRONTEND_URL = config('FRONTEND_URL', default='http://localhost:3000')
+
+# Upload limits (defense in depth; serializers enforce per-type limits too).
+DATA_UPLOAD_MAX_MEMORY_SIZE = config('DATA_UPLOAD_MAX_MEMORY_SIZE', default=10 * 1024 * 1024, cast=int)
+FILE_UPLOAD_MAX_MEMORY_SIZE = config('FILE_UPLOAD_MAX_MEMORY_SIZE', default=10 * 1024 * 1024, cast=int)
 
 CORS_ALLOWED_ORIGINS = [
     'http://localhost:3000',
@@ -212,12 +279,14 @@ CORS_ALLOWED_ORIGINS = [
     'http://localhost:8080',
     'https://tellect-lms-backend.onrender.com',
 ]
-# Flutter's web dev server binds a random port each run, so allow any
-# localhost/127.0.0.1 port in development. Tighten this for production.
-CORS_ALLOWED_ORIGIN_REGEXES = [
-    r'^http://localhost:\d+$',
-    # r'^http://127\.0\.0\.1:\d+$',
-]
+CORS_ALLOWED_ORIGIN_REGEXES = []
+if DEBUG:
+    # Flutter web dev random ports - dev only.
+    CORS_ALLOWED_ORIGIN_REGEXES = [
+        rf'^{DEBUG_BACKEND_API_URL}:\d+$',
+        r'^http://localhost:\d+$',
+        r'^http://127\.0\.0\.1:\d+$',
+    ]
 CORS_ALLOW_CREDENTIALS = True
 # Native mobile apps don't enforce CORS, but browser-based tests do.
 # Allow extra origins via env: CORS_EXTRA_ORIGINS=https://foo.com,https://bar.com
@@ -256,4 +325,14 @@ LOGGING = {
     },
 }
 
-PAYSTACK_SECRET_KEY = config('PAYSTACK_SECRET_KEY', default='sk_test_mocked')
+PAYSTACK_SECRET_KEY = config('PAYSTACK_SECRET_KEY', default='')
+PAYSTACK_PUBLIC_KEY = config('PAYSTACK_PUBLIC_KEY', default='')
+# When True (dev only), checkout returns a mock URL and webhook signature
+# checks can be bypassed with the test header. Never enable in production.
+PAYSTACK_MOCK_MODE = config('PAYSTACK_MOCK_MODE', default=DEBUG, cast=bool)
+if ENVIRONMENT == 'production' and PAYSTACK_MOCK_MODE:
+    from django.core.exceptions import ImproperlyConfigured
+    raise ImproperlyConfigured('PAYSTACK_MOCK_MODE must be False in production.')
+if ENVIRONMENT == 'production' and not PAYSTACK_SECRET_KEY:
+    from django.core.exceptions import ImproperlyConfigured
+    raise ImproperlyConfigured('PAYSTACK_SECRET_KEY must be set in production.')

@@ -1,7 +1,10 @@
 from rest_framework import status
 from rest_framework.views import APIView
 from rest_framework.response import Response
-from rest_framework.permissions import IsAuthenticated, IsAdminUser, AllowAny
+from rest_framework.permissions import IsAuthenticated, AllowAny
+from rest_framework.pagination import PageNumberPagination
+from apps.authentication.permissions import IsInstructorOrAdmin
+from apps.courses.progress import is_enrolled, mark_lesson_complete_for_user
 from .models import PDFMaterial, PDFReadProgress
 from .serializers import PDFMaterialSerializer, PDFReadProgressSerializer
 
@@ -26,8 +29,15 @@ class CoursePDFsView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, course_id):
-        pdfs = PDFMaterial.objects.filter(course_id=course_id)
-        return Response(PDFMaterialSerializer(pdfs, many=True).data)
+        if not is_enrolled(request.user, course_id):
+            return Response({'error': 'Enroll in the course to view materials.'}, status=status.HTTP_403_FORBIDDEN)
+        pdfs = PDFMaterial.objects.filter(lesson__section__course_id=course_id).select_related('lesson__section')
+        paginator = PageNumberPagination()
+        page = paginator.paginate_queryset(pdfs, request)
+        serializer = PDFMaterialSerializer(page if page is not None else pdfs, many=True)
+        if page is not None:
+            return paginator.get_paginated_response(serializer.data)
+        return Response(serializer.data)
 
 
 class PDFDetailView(APIView):
@@ -35,14 +45,20 @@ class PDFDetailView(APIView):
 
     def get(self, request, pk):
         try:
-            pdf = PDFMaterial.objects.get(pk=pk)
+            pdf = PDFMaterial.objects.select_related('lesson__section').get(pk=pk)
         except PDFMaterial.DoesNotExist:
             return Response({'error': 'PDF not found.'}, status=status.HTTP_404_NOT_FOUND)
-        return Response(PDFMaterialSerializer(pdf).data)
+        if pdf.lesson_id and not is_enrolled(request.user, pdf.lesson.section.course_id):
+            return Response({'error': 'Enroll in the course to view this file.'}, status=status.HTTP_403_FORBIDDEN)
+        data = PDFMaterialSerializer(pdf).data
+        # Respect download flag: hide direct file URL when not downloadable.
+        if not pdf.is_downloadable and request.user.role not in ('ADMIN', 'INSTRUCTOR'):
+            data.pop('pdf_file', None)
+        return Response(data)
 
 
 class PDFUploadView(APIView):
-    permission_classes = [IsAdminUser]
+    permission_classes = [IsInstructorOrAdmin]
 
     def post(self, request):
         serializer = PDFMaterialSerializer(data=request.data)
@@ -57,13 +73,20 @@ class UpdatePDFProgressView(APIView):
 
     def post(self, request, pk):
         try:
-            pdf = PDFMaterial.objects.get(pk=pk)
+            pdf = PDFMaterial.objects.select_related('lesson__section').get(pk=pk)
         except PDFMaterial.DoesNotExist:
             return Response({'error': 'PDF not found.'}, status=status.HTTP_404_NOT_FOUND)
+        if pdf.lesson_id and not is_enrolled(request.user, pdf.lesson.section.course_id):
+            return Response({'error': 'Enroll in the course first.'}, status=status.HTTP_403_FORBIDDEN)
 
-        pages_read = request.data.get('pages_read', 0)
-        total_pages = request.data.get('total_pages', 0)
-        time_spent = request.data.get('time_spent_minutes', 0)
+        try:
+            pages_read = int(request.data.get('pages_read', 0))
+            total_pages = int(request.data.get('total_pages', 0))
+            time_spent = int(request.data.get('time_spent_minutes', 0))
+        except (TypeError, ValueError):
+            return Response({'error': 'Progress fields must be integers.'}, status=status.HTTP_400_BAD_REQUEST)
+        if pages_read < 0 or total_pages < 0 or time_spent < 0 or pages_read > 10000 or total_pages > 10000:
+            return Response({'error': 'Invalid progress values.'}, status=status.HTTP_400_BAD_REQUEST)
         is_completed = total_pages > 0 and pages_read >= total_pages
 
         progress, _ = PDFReadProgress.objects.update_or_create(
@@ -71,6 +94,8 @@ class UpdatePDFProgressView(APIView):
             pdf=pdf,
             defaults={'pages_read': pages_read, 'total_pages': total_pages, 'time_spent_minutes': time_spent, 'is_completed': is_completed}
         )
+        if is_completed and pdf.lesson_id:
+            mark_lesson_complete_for_user(request.user, pdf.lesson)
         return Response(PDFReadProgressSerializer(progress).data)
 
 

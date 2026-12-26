@@ -1,4 +1,13 @@
-import json
+"""Request logging middleware.
+
+SECURITY: never log request bodies, query params, or headers - they may
+contain passwords, OTPs, tokens, or PII. Logs method + path + status only.
+Enable only for local debugging via REQUEST_DEBUG_MIDDLEWARE.
+"""
+
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 class RequestUrlPrintMiddleware:
@@ -6,24 +15,12 @@ class RequestUrlPrintMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
-        url = request.build_absolute_uri()
-        query_params = request.GET.dict()
-
-        body = request.body
-        if request.method in {'POST', 'PUT', 'PATCH', 'DELETE'}:
-            if request.content_type and 'application/json' in request.content_type:
-                try:
-                    body = json.loads(request.body.decode('utf-8') or '{}')
-                except (UnicodeDecodeError, json.JSONDecodeError):
-                    body = request.body.decode('utf-8', errors='replace')
-            else:
-                if request.POST:
-                    body = request.POST.dict()
-                elif request.body:
-                    body = request.body.decode('utf-8', errors='replace')
-
-        print(
-            f"{request.method} {url} | query={query_params} | body={body}",
-            flush=True,
+        response = self.get_response(request)
+        # Safe: no body, no query dict, no headers.
+        logger.info(
+            "%s %s -> %s",
+            request.method,
+            request.path,
+            getattr(response, "status_code", "?"),
         )
-        return self.get_response(request)
+        return response

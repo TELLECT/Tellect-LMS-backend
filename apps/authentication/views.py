@@ -1,19 +1,42 @@
-import random
+import secrets
+from datetime import timedelta
+from django.conf import settings
 from django.contrib.auth import authenticate
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, AllowAny
-from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework.throttling import ScopedRateThrottle
+from rest_framework_simplejwt.tokens import RefreshToken, TokenError
+from rest_framework_simplejwt.views import TokenRefreshView as JWTTokenRefreshView
 from .models import User, OTPVerification
 from .serializers import (
-    RegisterSerializer, VerifyOTPSerializer, LoginSerializer, 
-    UserProfileSerializer, PasswordResetRequestSerializer, 
-    PasswordResetConfirmSerializer
+    RegisterSerializer, VerifyOTPSerializer, ResendOTPSerializer, LoginSerializer,
+    UserProfileSerializer, PasswordResetRequestSerializer,
+    PasswordResetConfirmSerializer, ChangePasswordSerializer,
 )
+from .utils import send_otp_email
+from .permissions import IsAdmin
 
-    
+
+def _generate_code():
+    return f'{secrets.randbelow(900000) + 100000}'
+
+
+def _otp_response_data():
+    # Only expose OTP in DEBUG to keep existing tests/clients working locally.
+    # Production never returns the code - it goes via email.
+    if settings.DEBUG:
+        return True
+    return False
+
+
+def _cooldown_remaining(otp):
+    elapsed = (timezone.now() - otp.last_sent_at).total_seconds()
+    return max(0, 60 - elapsed)
+
+
 class AuthHomeView(APIView):
     permission_classes = [AllowAny]
 
@@ -23,10 +46,14 @@ class AuthHomeView(APIView):
             "endpoints": {
                 "register": "register/",
                 "verify_otp": "verify-otp/",
+                "resend_otp": "resend-otp/",
                 "login": "login/",
                 "logout": "logout/",
                 "token_refresh": "token/refresh/",
                 "profile": "profile/",
+                "change_password": "password/change/",
+                "delete_account": "delete/",
+                "promote": "<int:user_id>/promote/",
                 "password_reset": "password/reset/",
                 "password_reset_confirm": "password/reset/confirm/",
             },
@@ -35,53 +62,65 @@ class AuthHomeView(APIView):
 
 class RegisterView(APIView):
     permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'register'
 
     def post(self, request):
         serializer = RegisterSerializer(data=request.data)
         if serializer.is_valid():
             user = serializer.save()
-            code = f'{random.randint(100000, 999999)}'
+            code = _generate_code()
             OTPVerification.objects.filter(user=user).delete()
-            OTPVerification.objects.create(user=user, code=code, is_used=False)
-            return Response({
-                'message': 'Registration successful. Please verify your email.',
-                'email': user.email,
-                'otp': code,  # Returned for testing; remove in production
-            }, status=status.HTTP_201_CREATED)
+            OTPVerification.objects.create(user=user, code=code, is_used=False, purpose='verify')
+            send_otp_email(user, code, purpose='verify')
+            data = {'message': 'Registration successful. Please verify your email.', 'email': user.email}
+            if _otp_response_data():
+                data['otp'] = code
+                data['debug_only'] = 'OTP is exposed only because DEBUG=True'
+            return Response(data, status=status.HTTP_201_CREATED)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
 
 class VerifyOTPView(APIView):
     permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'otp'
 
     def post(self, request):
         serializer = VerifyOTPSerializer(data=request.data)
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
-        email = serializer.validated_data['email']
+        email = serializer.validated_data['email'].lower()
         code = serializer.validated_data['code']
 
         try:
-            user = User.objects.get(email=email)
+            user = User.objects.get(email__iexact=email)
         except User.DoesNotExist:
-            return Response({'error': 'User not found.'}, status=status.HTTP_404_NOT_FOUND)
+            # Generic to avoid enumeration.
+            return Response({'error': 'Invalid OTP code.'}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
             otp = OTPVerification.objects.get(user=user)
         except OTPVerification.DoesNotExist:
-            return Response({'error': 'OTP not found.'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'error': 'Invalid OTP code.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        if otp.attempts >= 5:
+            return Response({'error': 'Too many attempts. Request a new code.'}, status=status.HTTP_429_TOO_MANY_REQUESTS)
 
         if otp.code != code:
+            otp.attempts += 1
+            otp.save(update_fields=['attempts'])
             return Response({'error': 'Invalid OTP code.'}, status=status.HTTP_400_BAD_REQUEST)
 
         if not otp.is_valid():
             return Response({'error': 'OTP has expired or already been used.'}, status=status.HTTP_400_BAD_REQUEST)
 
         otp.is_used = True
-        otp.save()
+        otp.attempts = 0
+        otp.save(update_fields=['is_used', 'attempts'])
         user.is_verified = True
-        user.save()
+        user.save(update_fields=['is_verified'])
 
         refresh = RefreshToken.for_user(user)
         return Response({
@@ -91,15 +130,52 @@ class VerifyOTPView(APIView):
         }, status=status.HTTP_200_OK)
 
 
+class ResendOTPView(APIView):
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'otp'
+
+    def post(self, request):
+        serializer = ResendOTPSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        email = serializer.validated_data['email'].lower()
+        try:
+            user = User.objects.get(email__iexact=email)
+        except User.DoesNotExist:
+            # Always generic to avoid enumeration.
+            return Response({'message': 'If an account exists, a new code was sent.'}, status=status.HTTP_200_OK)
+        if user.is_verified:
+            return Response({'message': 'Account already verified.'}, status=status.HTTP_200_OK)
+        otp = OTPVerification.objects.filter(user=user).first()
+        if otp:
+            remaining = _cooldown_remaining(otp)
+            if remaining > 0:
+                return Response(
+                    {'error': f'Please wait {int(remaining)}s before requesting a new code.'},
+                    status=status.HTTP_429_TOO_MANY_REQUESTS,
+                )
+            OTPVerification.objects.filter(user=user).delete()
+        code = _generate_code()
+        OTPVerification.objects.create(user=user, code=code, is_used=False, purpose='verify')
+        send_otp_email(user, code, purpose='verify')
+        data = {'message': 'If an account exists, a new code was sent.'}
+        if _otp_response_data():
+            data['otp'] = code
+        return Response(data, status=status.HTTP_200_OK)
+
+
 class LoginView(APIView):
     permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'login'
 
     def post(self, request):
         serializer = LoginSerializer(data=request.data)
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
-        email = serializer.validated_data['email']
+        email = serializer.validated_data['email'].lower()
         password = serializer.validated_data['password']
         user = authenticate(request, email=email, password=password)
 
@@ -108,6 +184,8 @@ class LoginView(APIView):
 
         if not user.is_verified:
             return Response({'error': 'Please verify your email before logging in.'}, status=status.HTTP_403_FORBIDDEN)
+        if not user.is_active:
+            return Response({'error': 'Account disabled.'}, status=status.HTTP_403_FORBIDDEN)
 
         refresh = RefreshToken.for_user(user)
         return Response({
@@ -121,21 +199,18 @@ class LogoutView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
+        refresh_token = request.data.get('refresh')
+        if refresh_token:
+            try:
+                token = RefreshToken(refresh_token)
+                token.blacklist()
+            except TokenError:
+                pass
         return Response({'message': 'Logged out successfully.'}, status=status.HTTP_200_OK)
 
 
-class TokenRefreshView(APIView):
+class TokenRefreshView(JWTTokenRefreshView):
     permission_classes = [AllowAny]
-
-    def post(self, request):
-        refresh_token = request.data.get('refresh')
-        if not refresh_token:
-            return Response({'error': 'Refresh token required.'}, status=status.HTTP_400_BAD_REQUEST)
-        try:
-            refresh = RefreshToken(refresh_token)
-            return Response({'access': str(refresh.access_token)}, status=status.HTTP_200_OK)
-        except Exception:
-            return Response({'error': 'Invalid or expired refresh token.'}, status=status.HTTP_401_UNAUTHORIZED)
 
 
 class ProfileView(APIView):
@@ -152,49 +227,106 @@ class ProfileView(APIView):
             return Response(serializer.data)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
+
+class ChangePasswordView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = ChangePasswordSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        if not request.user.check_password(serializer.validated_data['old_password']):
+            return Response({'error': 'Old password is incorrect.'}, status=status.HTTP_400_BAD_REQUEST)
+        request.user.set_password(serializer.validated_data['new_password'])
+        request.user.save(update_fields=['password'])
+        return Response({'message': 'Password changed successfully.'})
+
+
+class DeleteAccountView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def delete(self, request):
+        user = request.user
+        user.is_active = False
+        user.save(update_fields=['is_active'])
+        return Response({'message': 'Account deactivated.'})
+
+
+class PromoteUserView(APIView):
+    """Admin-only role promotion. Fixes self-registration privilege escalation."""
+    permission_classes = [IsAdmin]
+
+    def post(self, request, user_id):
+        role = request.data.get('role')
+        if role not in ('STUDENT', 'INSTRUCTOR', 'ADMIN'):
+            return Response({'error': 'Invalid role.'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            user = User.objects.get(pk=user_id)
+        except User.DoesNotExist:
+            return Response({'error': 'User not found.'}, status=status.HTTP_404_NOT_FOUND)
+        if user == request.user and role != 'ADMIN':
+            return Response({'error': 'You cannot demote yourself.'}, status=status.HTTP_400_BAD_REQUEST)
+        user.role = role
+        if role == 'ADMIN':
+            user.is_staff = True
+        user.save(update_fields=['role', 'is_staff'])
+        return Response({'message': f'User promoted to {role}.', 'user': UserProfileSerializer(user).data})
+
+
 class PasswordResetRequestView(APIView):
     permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'password_reset'
 
     def post(self, request):
         serializer = PasswordResetRequestSerializer(data=request.data)
-        if serializer.is_valid():
-            email = serializer.validated_data['email']
-            try:
-                user = User.objects.get(email=email)
-                code = f'{random.randint(100000, 999999)}'
-                OTPVerification.objects.filter(user=user).delete()
-                OTPVerification.objects.create(user=user, code=code, is_used=False)
-                # In production, send this via email
-                return Response({'message': 'Password reset OTP sent to email.', 'otp': code}, status=status.HTTP_200_OK)
-            except User.DoesNotExist:
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        email = serializer.validated_data['email'].lower()
+        try:
+            user = User.objects.get(email__iexact=email)
+            otp = OTPVerification.objects.filter(user=user).first()
+            if otp and _cooldown_remaining(otp) > 0:
+                # Still generic, but throttle spam.
                 return Response({'message': 'Password reset OTP sent to email.'}, status=status.HTTP_200_OK)
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+            code = _generate_code()
+            OTPVerification.objects.filter(user=user).delete()
+            OTPVerification.objects.create(user=user, code=code, is_used=False, purpose='reset')
+            send_otp_email(user, code, purpose='reset')
+            data = {'message': 'Password reset OTP sent to email.'}
+            if _otp_response_data():
+                data['otp'] = code
+            return Response(data, status=status.HTTP_200_OK)
+        except User.DoesNotExist:
+            return Response({'message': 'Password reset OTP sent to email.'}, status=status.HTTP_200_OK)
+
 
 class PasswordResetConfirmView(APIView):
     permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'password_reset'
 
     def post(self, request):
         serializer = PasswordResetConfirmSerializer(data=request.data)
-        if serializer.is_valid():
-            email = serializer.validated_data['email']
-            code = serializer.validated_data['otp']
-            try:
-                user = User.objects.get(email=email)
-                otp = OTPVerification.objects.get(user=user)
-                
-                if otp.code != code:
-                    return Response({'error': 'Invalid OTP code.'}, status=status.HTTP_400_BAD_REQUEST)
-                
-                if not otp.is_valid():
-                    return Response({'error': 'OTP has expired or already been used.'}, status=status.HTTP_400_BAD_REQUEST)
-                
-                user.set_password(serializer.validated_data['new_password'])
-                user.save()
-                otp.is_used = True
-                otp.save()
-                
-                return Response({'message': 'Password reset successful.'}, status=status.HTTP_200_OK)
-            except (User.DoesNotExist, OTPVerification.DoesNotExist):
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        email = serializer.validated_data['email'].lower()
+        code = serializer.validated_data['otp']
+        try:
+            user = User.objects.get(email__iexact=email)
+            otp = OTPVerification.objects.get(user=user)
+            if otp.attempts >= 5:
+                return Response({'error': 'Too many attempts. Request a new code.'}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+            if otp.code != code:
+                otp.attempts += 1
+                otp.save(update_fields=['attempts'])
                 return Response({'error': 'Invalid OTP code.'}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-
+            if not otp.is_valid():
+                return Response({'error': 'OTP has expired or already been used.'}, status=status.HTTP_400_BAD_REQUEST)
+            user.set_password(serializer.validated_data['new_password'])
+            user.save()
+            otp.is_used = True
+            otp.save(update_fields=['is_used'])
+            return Response({'message': 'Password reset successful.'}, status=status.HTTP_200_OK)
+        except (User.DoesNotExist, OTPVerification.DoesNotExist):
+            return Response({'error': 'Invalid OTP code.'}, status=status.HTTP_400_BAD_REQUEST)

@@ -27,11 +27,17 @@ class NotificationListView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        from rest_framework.pagination import PageNumberPagination
         unread_only = request.query_params.get('unread') == 'true'
         notifications = Notification.objects.filter(user=request.user)
         if unread_only:
             notifications = notifications.filter(is_read=False)
-        return Response(NotificationSerializer(notifications, many=True).data)
+        paginator = PageNumberPagination()
+        page = paginator.paginate_queryset(notifications, request)
+        serializer = NotificationSerializer(page if page is not None else notifications, many=True)
+        if page is not None:
+            return paginator.get_paginated_response(serializer.data)
+        return Response(serializer.data)
 
 
 class UnreadCountView(APIView):
