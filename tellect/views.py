@@ -5,12 +5,16 @@ from rest_framework.views import APIView
 from rest_framework import status
 from django.conf import settings
 from django.utils import timezone
-import platform
+import logging
 from django.db import connection
 from django.core.cache import cache
 from apps.authentication.models import User
+from apps.authentication.permissions import IsAdmin
 from apps.courses.models import Course, CourseEnrollment
 from apps.payments.models import Transaction
+
+logger = logging.getLogger(__name__)
+
 
 class ApiHomeView(APIView):
     """
@@ -194,7 +198,7 @@ class RootHomeView(APIView):
 
 class HealthCheckView(APIView):
     """
-    Detailed health check endpoint for monitoring
+    Whether each part works. It is public, so the reasons go to the log only.
     """
     permission_classes = [AllowAny]
 
@@ -207,11 +211,6 @@ class HealthCheckView(APIView):
                 "cache": self.check_cache(),
                 "storage": self.check_storage(),
             },
-            "system": {
-                "python_version": platform.python_version(),
-                "django_version": settings.DJANGO_VERSION,
-                "environment": settings.ENVIRONMENT,
-            }
         }
         
         # Determine overall status
@@ -221,38 +220,40 @@ class HealthCheckView(APIView):
             health_data["status"] = "degraded"
             return Response(health_data, status=status.HTTP_503_SERVICE_UNAVAILABLE)
     
+    def _check(self, name, works):
+        try:
+            healthy = works()
+        except Exception:
+            logger.exception('Health check failed: %s', name)
+            healthy = False
+        return {'status': 'healthy' if healthy else 'unhealthy'}
+
     def check_database(self):
-        try:
+        def works():
             with connection.cursor() as cursor:
-                cursor.execute("SELECT 1")
-                return {"status": "healthy", "latency": "ok"}
-        except Exception as e:
-            return {"status": "unhealthy", "error": str(e)}
-    
+                cursor.execute('SELECT 1')
+            return True
+        return self._check('database', works)
+
     def check_cache(self):
-        try:
+        def works():
             cache.set('health_check', 'ok', 5)
-            if cache.get('health_check') == 'ok':
-                return {'status': 'healthy', 'backend': settings.CACHES['default']['BACKEND']}
-            return {'status': 'unhealthy', 'error': 'Cache read/write mismatch'}
-        except Exception as e:
-            return {'status': 'unhealthy', 'error': str(e)}
-    
+            return cache.get('health_check') == 'ok'
+        return self._check('cache', works)
+
     def check_storage(self):
-        try:
+        def works():
             from django.core.files.storage import default_storage
-            # Try to list files (read operation)
-            default_storage.exists("health_check.txt")
-            return {"status": "healthy", "backend": default_storage.__class__.__name__}
-        except Exception as e:
-            return {"status": "unhealthy", "error": str(e)}
+            default_storage.exists('health_check.txt')
+            return True
+        return self._check('storage', works)
 
 
 class APIMetricsView(APIView):
     """
-    API metrics derived from live database counts.
+    API metrics derived from live database counts. Admins only.
     """
-    permission_classes = [AllowAny]
+    permission_classes = [IsAdmin]
 
     def get(self, request):
         return Response({
@@ -272,4 +273,4 @@ class APIMetricsView(APIView):
                 'successful': Transaction.objects.filter(status='SUCCESS').count(),
                 'pending': Transaction.objects.filter(status='PENDING').count(),
             },
-        })
+        })

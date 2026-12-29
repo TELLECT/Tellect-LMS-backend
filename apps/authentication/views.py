@@ -2,12 +2,13 @@ import secrets
 from datetime import timedelta
 from django.conf import settings
 from django.contrib.auth import authenticate
+from django.db import transaction
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, AllowAny
-from rest_framework.throttling import ScopedRateThrottle
+from tellect.throttling import AccountThrottle, ScopedThrottle
 from rest_framework_simplejwt.tokens import RefreshToken, TokenError
 from rest_framework_simplejwt.views import TokenRefreshView as JWTTokenRefreshView
 from .models import User, OTPVerification
@@ -22,6 +23,17 @@ from .permissions import IsAdmin
 
 def _generate_code():
     return f'{secrets.randbelow(900000) + 100000}'
+
+
+@transaction.atomic
+def _new_code(user, purpose):
+    """Emails a new code. If that fails the old one still stands, and there is
+    no minute to wait before trying again."""
+    code = _generate_code()
+    OTPVerification.objects.filter(user=user).delete()
+    OTPVerification.objects.create(user=user, code=code, is_used=False, purpose=purpose)
+    send_otp_email(user, code, purpose=purpose)
+    return code
 
 
 def _otp_response_data():
@@ -62,17 +74,16 @@ class AuthHomeView(APIView):
 
 class RegisterView(APIView):
     permission_classes = [AllowAny]
-    throttle_classes = [ScopedRateThrottle]
+    throttle_classes = [ScopedThrottle]
     throttle_scope = 'register'
 
     def post(self, request):
         serializer = RegisterSerializer(data=request.data)
         if serializer.is_valid():
-            user = serializer.save()
-            code = _generate_code()
-            OTPVerification.objects.filter(user=user).delete()
-            OTPVerification.objects.create(user=user, code=code, is_used=False, purpose='verify')
-            send_otp_email(user, code, purpose='verify')
+            # Without the email there is no account, so they can sign up again.
+            with transaction.atomic():
+                user = serializer.save()
+                code = _new_code(user, 'verify')
             data = {'message': 'Registration successful. Please verify your email.', 'email': user.email}
             if _otp_response_data():
                 data['otp'] = code
@@ -83,7 +94,7 @@ class RegisterView(APIView):
 
 class VerifyOTPView(APIView):
     permission_classes = [AllowAny]
-    throttle_classes = [ScopedRateThrottle]
+    throttle_classes = [ScopedThrottle, AccountThrottle]
     throttle_scope = 'otp'
 
     def post(self, request):
@@ -132,7 +143,7 @@ class VerifyOTPView(APIView):
 
 class ResendOTPView(APIView):
     permission_classes = [AllowAny]
-    throttle_classes = [ScopedRateThrottle]
+    throttle_classes = [ScopedThrottle, AccountThrottle]
     throttle_scope = 'otp'
 
     def post(self, request):
@@ -155,10 +166,7 @@ class ResendOTPView(APIView):
                     {'error': f'Please wait {int(remaining)}s before requesting a new code.'},
                     status=status.HTTP_429_TOO_MANY_REQUESTS,
                 )
-            OTPVerification.objects.filter(user=user).delete()
-        code = _generate_code()
-        OTPVerification.objects.create(user=user, code=code, is_used=False, purpose='verify')
-        send_otp_email(user, code, purpose='verify')
+        code = _new_code(user, 'verify')
         data = {'message': 'If an account exists, a new code was sent.'}
         if _otp_response_data():
             data['otp'] = code
@@ -167,7 +175,7 @@ class ResendOTPView(APIView):
 
 class LoginView(APIView):
     permission_classes = [AllowAny]
-    throttle_classes = [ScopedRateThrottle]
+    throttle_classes = [ScopedThrottle, AccountThrottle]
     throttle_scope = 'login'
 
     def post(self, request):
@@ -289,7 +297,7 @@ class PromoteUserView(APIView):
 
 class PasswordResetRequestView(APIView):
     permission_classes = [AllowAny]
-    throttle_classes = [ScopedRateThrottle]
+    throttle_classes = [ScopedThrottle, AccountThrottle]
     throttle_scope = 'password_reset'
 
     def post(self, request):
@@ -303,10 +311,7 @@ class PasswordResetRequestView(APIView):
             if otp and _cooldown_remaining(otp) > 0:
                 # Still generic, but throttle spam.
                 return Response({'message': 'Password reset OTP sent to email.'}, status=status.HTTP_200_OK)
-            code = _generate_code()
-            OTPVerification.objects.filter(user=user).delete()
-            OTPVerification.objects.create(user=user, code=code, is_used=False, purpose='reset')
-            send_otp_email(user, code, purpose='reset')
+            code = _new_code(user, 'reset')
             data = {'message': 'Password reset OTP sent to email.'}
             if _otp_response_data():
                 data['otp'] = code
@@ -317,7 +322,7 @@ class PasswordResetRequestView(APIView):
 
 class PasswordResetConfirmView(APIView):
     permission_classes = [AllowAny]
-    throttle_classes = [ScopedRateThrottle]
+    throttle_classes = [ScopedThrottle, AccountThrottle]
     throttle_scope = 'password_reset'
 
     def post(self, request):

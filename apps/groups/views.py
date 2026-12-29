@@ -21,7 +21,8 @@ class GroupListView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        groups = StudyGroup.objects.filter(is_active=True).order_by('id')
+        groups = StudyGroup.objects.filter(is_active=True).select_related('created_by').prefetch_related(
+            'memberships__student').order_by('id')
         paginator = PageNumberPagination()
         page = paginator.paginate_queryset(groups, request)
         serializer = StudyGroupSerializer(page if page is not None else groups, many=True)

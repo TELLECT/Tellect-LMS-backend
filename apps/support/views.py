@@ -37,6 +37,7 @@ class TicketListView(APIView):
             tickets = SupportTicket.objects.all()
         else:
             tickets = SupportTicket.objects.filter(user=request.user)
+        tickets = tickets.select_related('user').prefetch_related('replies__sender')
         return Response(SupportTicketSerializer(tickets, many=True).data)
 
     def post(self, request):

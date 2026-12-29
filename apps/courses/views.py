@@ -1,6 +1,7 @@
 from django.db.models import Q
 from rest_framework import status, viewsets, filters
 from rest_framework.decorators import action
+from rest_framework.exceptions import APIException
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from django_filters.rest_framework import DjangoFilterBackend
@@ -24,6 +25,11 @@ class CategoryViewSet(viewsets.ModelViewSet):
         else:
             permission_classes = [IsInstructorOrAdmin]
         return [permission() for permission in permission_classes]
+
+
+class CourseInUse(APIException):
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = 'Students have joined this course, so it cannot be deleted. Unpublish it instead.'
 
 
 class CoursePartViewSet(viewsets.ModelViewSet):
@@ -72,7 +78,7 @@ class CourseViewSet(viewsets.ModelViewSet):
         return [permission() for permission in permission_classes]
 
     def get_queryset(self):
-        queryset = Course.objects.filter(is_active=True).order_by('id')
+        queryset = Course.objects.filter(is_active=True).select_related('instructor', 'category').order_by('id')
         user = self.request.user
         if user.is_authenticated and user.role in ('ADMIN', 'INSTRUCTOR'):
             return queryset
@@ -91,6 +97,9 @@ class CourseViewSet(viewsets.ModelViewSet):
 
     def perform_destroy(self, course):
         check_can_manage(self.request.user, course)
+        # Deleting would take students' progress, certificates and payments too.
+        if course.enrollments.exists() or course.certificates.exists() or course.transactions.exists():
+            raise CourseInUse()
         course.delete()
 
     @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated])
@@ -182,4 +191,5 @@ class MyCoursesViewSet(viewsets.ReadOnlyModelViewSet):
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        return CourseEnrollment.objects.filter(student=self.request.user).select_related('course').order_by('id')
+        return CourseEnrollment.objects.filter(student=self.request.user).select_related(
+            'course__instructor', 'course__category').order_by('id')

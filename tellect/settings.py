@@ -159,7 +159,14 @@ DATABASE_URL = config('DATABASE_URL', default='')
 if DATABASE_URL:
     # Not optional: falling back to SQLite here would hide the real data.
     import dj_database_url
-    DATABASES['default'] = dj_database_url.parse(DATABASE_URL)
+    DATABASES['default'] = dj_database_url.parse(
+        DATABASE_URL, conn_max_age=config('DB_CONN_MAX_AGE', default=300, cast=int), conn_health_checks=True)
+    # A pooler hands each query to any connection, which breaks these.
+    DATABASES['default']['DISABLE_SERVER_SIDE_CURSORS'] = '-pooler' in DATABASES['default']['HOST']
+elif os.environ.get('RENDER'):
+    # Render wipes local files on every deploy, SQLite included.
+    from django.core.exceptions import ImproperlyConfigured
+    raise ImproperlyConfigured('DATABASE_URL must be set on Render.')
 
 REDIS_URL = config('REDIS_URL', default='')
 if REDIS_URL:
@@ -233,9 +240,9 @@ REST_FRAMEWORK = {
     'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
     'DEFAULT_FILTER_BACKENDS': ['django_filters.rest_framework.DjangoFilterBackend'],
     'DEFAULT_THROTTLE_CLASSES': [
-        'rest_framework.throttling.AnonRateThrottle',
-        'rest_framework.throttling.UserRateThrottle',
-        'rest_framework.throttling.ScopedRateThrottle',
+        'tellect.throttling.AnonThrottle',
+        'tellect.throttling.UserThrottle',
+        'tellect.throttling.ScopedThrottle',
     ],
     'DEFAULT_THROTTLE_RATES': {
         # Global safety nets (tightened from 100/1000 per min).
@@ -246,8 +253,15 @@ REST_FRAMEWORK = {
         'login': '10/minute',
         'otp': '10/hour',
         'password_reset': '5/hour',
+        # Per email address, whoever is asking.
+        'account': '30/hour',
     }
 }
+
+# Render sits behind Cloudflare, which always sets this header itself.
+# Leave empty when nothing in front of the server does.
+CLIENT_IP_HEADER = config(
+    'CLIENT_IP_HEADER', default='HTTP_CF_CONNECTING_IP' if os.environ.get('RENDER') else '')
 
 SIMPLE_JWT = {
     'ACCESS_TOKEN_LIFETIME': timedelta(minutes=config('JWT_ACCESS_MINUTES', default=15, cast=int)),
@@ -271,6 +285,7 @@ EMAIL_PORT = config('EMAIL_PORT', default=587, cast=int)
 EMAIL_USE_TLS = config('EMAIL_USE_TLS', default=True, cast=bool)
 EMAIL_HOST_USER = config('EMAIL_HOST_USER', default='')
 EMAIL_HOST_PASSWORD = config('EMAIL_HOST_PASSWORD', default='')
+EMAIL_TIMEOUT = config('EMAIL_TIMEOUT', default=10, cast=int)
 DEFAULT_FROM_EMAIL = config('DEFAULT_FROM_EMAIL', default='Tellect LMS <no-reply@tellect.com>')
 FRONTEND_URL = config('FRONTEND_URL', default='http://localhost:3000')
 

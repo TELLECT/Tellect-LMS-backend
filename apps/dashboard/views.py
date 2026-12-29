@@ -1,3 +1,4 @@
+from django.db.models import Sum
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.views import APIView
@@ -19,11 +20,12 @@ class DashboardView(APIView):
         user = request.user
         today = timezone.now().weekday()
 
-        enrollments = CourseEnrollment.objects.filter(student=user).select_related('course')
+        enrollments = CourseEnrollment.objects.filter(student=user).select_related(
+            'course__instructor', 'course__category')
         recent_videos = VideoWatchProgress.objects.filter(student=user).select_related('video').order_by('-last_watched')[:5]
         pdf_progress = PDFReadProgress.objects.filter(student=user)
         total_pdfs_read = pdf_progress.filter(is_completed=True).count()
-        total_time_reading = sum(p.time_spent_minutes for p in pdf_progress)
+        total_time_reading = pdf_progress.aggregate(total=Sum('time_spent_minutes'))['total'] or 0
         todays_timetable = ReadingTimetable.objects.filter(student=user, day_of_week=today, is_active=True)
         todos = TodoItem.objects.filter(student=user, scheduled_date=timezone.now().date())
 

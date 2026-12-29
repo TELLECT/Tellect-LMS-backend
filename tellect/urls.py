@@ -13,8 +13,8 @@ def ready_check(request):
         with connection.cursor() as cursor:
             cursor.execute('SELECT 1')
         return JsonResponse({'status': 'ready'})
-    except Exception as exc:
-        return JsonResponse({'status': 'not_ready', 'error': str(exc)}, status=503)
+    except Exception:
+        return JsonResponse({'status': 'not_ready'}, status=503)
 
 
 urlpatterns = [

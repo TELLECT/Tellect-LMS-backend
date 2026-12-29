@@ -1,0 +1,131 @@
+from unittest.mock import patch
+
+from django.core.cache import cache
+from django.test import override_settings
+from rest_framework.test import APITestCase
+
+from apps.announcements.models import Announcement
+from apps.authentication.models import OTPVerification, User
+from apps.courses.models import Category, Course, CourseEnrollment
+from apps.support.models import SupportTicket, TicketReply
+
+NEW = {'full_name': 'Jeremaiah', 'email': 'j@example.com', 'password': 'Str0ng!Pass9', 'confirm_password': 'Str0ng!Pass9'}
+
+
+class Base(APITestCase):
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+    def user(self, name, role='STUDENT'):
+        return User.objects.create(email=f'{name}@example.com', full_name=name, role=role, is_verified=True)
+
+
+class LimitTests(Base):
+    def _login(self, email, **headers):
+        return self.client.post('/api/auth/login/', {'email': email, 'password': 'x'}, format='json', **headers).status_code
+
+    def test_a_faked_address_does_not_reset_the_limit(self):
+        codes = [self._login(f'{n}@example.com', HTTP_X_FORWARDED_FOR=f'1.1.1.{n}') for n in range(11)]
+        self.assertEqual(codes, [401] * 10 + [429])
+
+    @override_settings(CLIENT_IP_HEADER='HTTP_CF_CONNECTING_IP')
+    def test_students_behind_the_host_are_counted_apart(self):
+        first = [self._login(f'{n}@example.com', HTTP_CF_CONNECTING_IP='1.1.1.1') for n in range(11)]
+        self.assertEqual(first[-1], 429)
+        self.assertEqual(self._login('z@example.com', HTTP_CF_CONNECTING_IP='2.2.2.2'), 401)
+
+    @override_settings(CLIENT_IP_HEADER='HTTP_CF_CONNECTING_IP')
+    def test_one_account_is_protected_from_many_addresses(self):
+        codes = [self._login('A@example.com ' if n % 2 else 'a@example.com', HTTP_CF_CONNECTING_IP=f'1.1.2.{n}')
+                 for n in range(31)]
+        self.assertEqual(codes, [401] * 30 + [429])
+
+    def test_a_body_that_is_not_an_object_is_refused(self):
+        self.assertEqual(self.client.post('/api/auth/login/', [1], format='json').status_code, 400)
+
+
+class EmailTests(Base):
+    broken = patch('apps.authentication.utils.send_mail', side_effect=OSError('no route'))
+
+    def test_failed_sign_up_email_is_reported_and_can_be_retried(self):
+        with self.broken, self.assertLogs('apps.authentication.utils', 'ERROR'):
+            reply = self.client.post('/api/auth/register/', NEW, format='json')
+        self.assertEqual(reply.status_code, 503)
+        self.assertIn('could not send', reply.data['detail'])
+        self.assertFalse(User.objects.exists())
+        self.assertEqual(self.client.post('/api/auth/register/', NEW, format='json').status_code, 201)
+
+    def test_failed_reset_email_leaves_no_code_to_wait_for(self):
+        self.user('r')
+        with self.broken, self.assertLogs('apps.authentication.utils', 'ERROR'):
+            reply = self.client.post('/api/auth/password/reset/', {'email': 'r@example.com'}, format='json')
+        self.assertEqual(reply.status_code, 503)
+        self.assertFalse(OTPVerification.objects.exists())
+
+
+class PermissionTests(Base):
+    def test_a_course_with_students_cannot_be_deleted(self):
+        teacher = self.user('t', 'INSTRUCTOR')
+        course = Course.objects.create(title='C', description='d', instructor=teacher)
+        CourseEnrollment.objects.create(student=self.user('s'), course=course)
+        for user in (teacher, self.user('a', 'ADMIN')):
+            self.client.force_authenticate(user)
+            self.assertEqual(self.client.delete(f'/api/courses/{course.id}/').status_code, 409)
+        self.assertEqual(CourseEnrollment.objects.count(), 1)
+
+    def test_instructors_change_only_their_own_announcements(self):
+        owner, admin = self.user('o', 'INSTRUCTOR'), self.user('a', 'ADMIN')
+        url = f"/api/announcements/{Announcement.objects.create(title='T', content='C', author=owner).pk}/"
+        self.client.force_authenticate(self.user('x', 'INSTRUCTOR'))
+        self.assertEqual(self.client.put(url, {'title': 'N'}, format='json').status_code, 403)
+        self.assertEqual(self.client.delete(url).status_code, 403)
+        self.client.force_authenticate(owner)
+        self.assertEqual(self.client.put(url, {'title': 'N'}, format='json').status_code, 200)
+        self.client.force_authenticate(admin)
+        self.assertEqual(self.client.delete(url).status_code, 204)
+
+    def test_totals_are_for_admins_and_health_gives_nothing_away(self):
+        self.assertEqual(self.client.get('/api/metrics/').status_code, 401)
+        self.client.force_authenticate(self.user('s'))
+        self.assertEqual(self.client.get('/api/metrics/').status_code, 403)
+        self.client.force_authenticate(self.user('a', 'ADMIN'))
+        self.assertEqual(self.client.get('/api/metrics/').status_code, 200)
+        health = self.client.get('/health/')
+        self.assertEqual(health.data['services']['database'], {'status': 'healthy'})
+        self.assertNotContains(health, 'version')
+
+
+class QueryCountTests(Base):
+    """The number of queries must not grow with the number of rows."""
+    def setUp(self):
+        super().setUp()
+        self.student = self.user('s')
+        self.client.force_authenticate(self.student)
+
+    def _add(self, count):
+        for n in range(count):
+            teacher = self.user(f't{User.objects.count()}', 'INSTRUCTOR')
+            course = Course.objects.create(title='C', description='d', instructor=teacher, is_published=True,
+                                           category=Category.objects.create(name=f'k{User.objects.count()}'))
+            CourseEnrollment.objects.create(student=self.student, course=course)
+            ticket = SupportTicket.objects.create(user=self.student, subject='S', description='D')
+            TicketReply.objects.create(ticket=ticket, sender=teacher, message='M')
+            Announcement.objects.create(title='T', content='C', author=teacher)
+
+    def test_lists_do_not_slow_down(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        def counts():
+            found = {}
+            for url in ('/api/courses/', '/api/courses/my-courses/', '/api/dashboard/', '/api/support/tickets/',
+                        '/api/announcements/list/'):
+                with CaptureQueriesContext(connection) as queries:
+                    self.assertEqual(self.client.get(url).status_code, 200)
+                found[url] = len(queries)
+            return found
+        self._add(2)
+        few = counts()
+        self._add(6)
+        self.assertEqual(counts(), few)

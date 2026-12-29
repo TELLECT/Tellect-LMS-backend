@@ -4,6 +4,7 @@ from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from rest_framework.exceptions import PermissionDenied
 from apps.authentication.permissions import IsInstructorOrAdmin
 from .models import Announcement
 from .serializers import AnnouncementSerializer
@@ -43,7 +44,7 @@ def visible_announcements(user):
     """Published, unexpired announcements meant for this user."""
     announcements = Announcement.objects.filter(
         Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now()), is_published=True,
-    ).order_by('-created_at')
+    ).select_related('author').order_by('-created_at')
     if not user.is_authenticated:
         return announcements.filter(target_audience='ALL')
     if user.role == 'STUDENT':
@@ -78,6 +79,10 @@ class AnnouncementDetailView(APIView):
         except Announcement.DoesNotExist:
             return None
 
+    def _check_own(self, user, announcement):
+        if user.role != 'ADMIN' and announcement.author_id != user.id:
+            raise PermissionDenied('You can only change your own announcements.')
+
     def get(self, request, pk):
         # Staff also manage drafts and expired announcements.
         if request.user.is_authenticated and request.user.role in ('ADMIN', 'INSTRUCTOR'):
@@ -92,6 +97,7 @@ class AnnouncementDetailView(APIView):
         announcement = self._get_object(pk)
         if not announcement:
             return Response({'error': 'Announcement not found.'}, status=status.HTTP_404_NOT_FOUND)
+        self._check_own(request.user, announcement)
         serializer = AnnouncementSerializer(announcement, data=request.data, partial=True)
         if serializer.is_valid():
             serializer.save()
@@ -102,5 +108,6 @@ class AnnouncementDetailView(APIView):
         announcement = self._get_object(pk)
         if not announcement:
             return Response({'error': 'Announcement not found.'}, status=status.HTTP_404_NOT_FOUND)
+        self._check_own(request.user, announcement)
         announcement.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
