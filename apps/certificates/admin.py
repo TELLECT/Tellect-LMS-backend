@@ -7,3 +7,5 @@ class CertificateAdmin(admin.ModelAdmin):
     list_display = ('certificate_number', 'student', 'course', 'issued_at', 'is_valid')
     search_fields = ('certificate_number', 'verification_code', 'student__email')
     list_filter = ('is_valid',)
+    # Filled in by Certificate.save().
+    readonly_fields = ('certificate_number', 'verification_code')

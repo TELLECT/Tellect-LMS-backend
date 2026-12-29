@@ -107,8 +107,8 @@ class VerifyTransactionView(APIView):
             txn = Transaction.objects.select_related('course').get(reference=reference, user=request.user)
         except Transaction.DoesNotExist:
             return Response({'error': 'Transaction not found.'}, status=status.HTTP_404_NOT_FOUND)
-        if txn.status == 'SUCCESS':
-            return Response({'status': 'SUCCESS', 'reference': reference})
+        if txn.status in ('SUCCESS', 'REFUNDED'):
+            return Response({'status': txn.status, 'reference': reference})
         if getattr(settings, 'PAYSTACK_MOCK_MODE', False):
             return Response({'status': txn.status, 'reference': reference, 'mock': True})
         import requests
@@ -167,7 +167,8 @@ class PaystackWebhookView(APIView):
             try:
                 with db_transaction.atomic():
                     txn = Transaction.objects.select_for_update().get(reference=reference)
-                    if txn.status == 'SUCCESS':
+                    # A repeated event must not undo a refund.
+                    if txn.status in ('SUCCESS', 'REFUNDED'):
                         return Response({'status': 'success'}, status=status.HTTP_200_OK)
                     # Amount check: Paystack sends kobo.
                     if paid_kobo is not None:

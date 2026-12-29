@@ -177,7 +177,9 @@ class LoginView(APIView):
 
         email = serializer.validated_data['email'].lower()
         password = serializer.validated_data['password']
-        user = authenticate(request, email=email, password=password)
+        # Accounts made in the admin may have capitals in the stored email.
+        stored = User.objects.filter(email__iexact=email).values_list('email', flat=True).first()
+        user = authenticate(request, email=stored or email, password=password)
 
         if user is None:
             return Response({'error': 'Invalid credentials.'}, status=status.HTTP_401_UNAUTHORIZED)
@@ -275,9 +277,12 @@ class PromoteUserView(APIView):
             return Response({'error': 'User not found.'}, status=status.HTTP_404_NOT_FOUND)
         if user == request.user and role != 'ADMIN':
             return Response({'error': 'You cannot demote yourself.'}, status=status.HTTP_400_BAD_REQUEST)
-        user.role = role
         if role == 'ADMIN':
             user.is_staff = True
+        elif user.role == 'ADMIN' and not user.is_superuser:
+            # A demoted admin must not keep access to the admin site.
+            user.is_staff = False
+        user.role = role
         user.save(update_fields=['role', 'is_staff'])
         return Response({'message': f'User promoted to {role}.', 'user': UserProfileSerializer(user).data})
 

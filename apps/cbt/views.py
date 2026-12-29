@@ -12,7 +12,7 @@ from apps.authentication.permissions import IsInstructorOrAdmin
 from apps.courses.progress import is_enrolled
 from apps.notifications.utils import create_notification
 from .models import CBTExam, Question, CBTAttempt, QuestionAnswer
-from .serializers import CBTExamSerializer, QuestionSerializer, CBTAttemptSerializer
+from .serializers import CBTExamSerializer, QuestionCreateSerializer, QuestionSerializer, CBTAttemptSerializer
 
 MAX_ATTEMPTS_PER_EXAM = 5
 
@@ -299,25 +299,10 @@ class AddQuestionView(APIView):
             exam = CBTExam.objects.get(pk=exam_id)
         except CBTExam.DoesNotExist:
             return Response({'error': 'Exam not found.'}, status=status.HTTP_404_NOT_FOUND)
-        serializer = QuestionSerializer(data={**request.data, 'exam': exam.id} if 'exam' not in request.data else request.data)
-        # QuestionSerializer has no exam field by default; attach manually.
-        from .serializers import QuestionSerializer as QS
-        data = request.data.copy()
-        q = Question(
-            exam=exam,
-            text=data.get('text', ''),
-            option_a=data.get('option_a', ''),
-            option_b=data.get('option_b', ''),
-            option_c=data.get('option_c', ''),
-            option_d=data.get('option_d', ''),
-            correct_option=data.get('correct_option', 'A'),
-            order=data.get('order', 0),
-        )
-        if q.correct_option not in ('A', 'B', 'C', 'D'):
-            return Response({'error': 'correct_option must be A-D.'}, status=status.HTTP_400_BAD_REQUEST)
-        if not q.text or not q.option_a or not q.option_b or not q.option_c or not q.option_d:
-            return Response({'error': 'text and all options are required.'}, status=status.HTTP_400_BAD_REQUEST)
-        q.save()
+        serializer = QuestionCreateSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        question = serializer.save(exam=exam)
         exam.total_questions = exam.questions.count()
         exam.save(update_fields=['total_questions'])
-        return Response(QS(q).data, status=status.HTTP_201_CREATED)
+        return Response(QuestionSerializer(question).data, status=status.HTTP_201_CREATED)

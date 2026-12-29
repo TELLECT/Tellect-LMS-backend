@@ -7,6 +7,7 @@ from .models import SupportTicket, TicketReply
 from .serializers import (
     SupportTicketSerializer,
     SupportTicketCreateSerializer,
+    SupportTicketUpdateSerializer,
     TicketReplyCreateSerializer,
     TicketReplySerializer,
 )
@@ -73,11 +74,10 @@ class TicketDetailView(APIView):
         except SupportTicket.DoesNotExist:
             return Response({'error': 'Ticket not found.'}, status=status.HTTP_404_NOT_FOUND)
 
-        allowed = {'status', 'priority'}
-        for field in allowed:
-            if field in request.data:
-                setattr(ticket, field, request.data[field])
-        ticket.save()
+        serializer = SupportTicketUpdateSerializer(ticket, data=request.data, partial=True)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        serializer.save()
         return Response(SupportTicketSerializer(ticket).data)
 
 

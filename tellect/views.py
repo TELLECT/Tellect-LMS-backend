@@ -26,7 +26,7 @@ class ApiHomeView(APIView):
         user_info = None
         if request.user.is_authenticated:
             user_info = {
-                "username": request.user.username,
+                "username": request.user.full_name,
                 "email": request.user.email,
                 "role": getattr(request.user, 'role', 'student'),
                 "is_authenticated": True
@@ -178,7 +178,7 @@ class RootHomeView(APIView):
                 "login": f"{api_url}auth/login/",
                 "register": f"{api_url}auth/register/",
                 "browse_courses": f"{api_url}courses/",
-                "health_check": f"{api_url}health/"
+                "health_check": request.build_absolute_uri('/health/')
             },
             "health": {
                 "status": "healthy",
@@ -272,4 +272,4 @@ class APIMetricsView(APIView):
                 'successful': Transaction.objects.filter(status='SUCCESS').count(),
                 'pending': Transaction.objects.filter(status='PENDING').count(),
             },
-        })
+        })

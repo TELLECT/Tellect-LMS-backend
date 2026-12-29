@@ -21,7 +21,7 @@ class GroupListView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        groups = StudyGroup.objects.filter(is_active=True)
+        groups = StudyGroup.objects.filter(is_active=True).order_by('id')
         paginator = PageNumberPagination()
         page = paginator.paginate_queryset(groups, request)
         serializer = StudyGroupSerializer(page if page is not None else groups, many=True)
@@ -87,10 +87,11 @@ class RemoveMemberView(APIView):
             return Response({'error': 'Group not found.'}, status=status.HTTP_404_NOT_FOUND)
         if not _is_group_admin(request.user, group) and request.user.role != 'ADMIN':
             return Response({'error': 'Only group admins can remove members.'}, status=status.HTTP_403_FORBIDDEN)
-        user_id = request.data.get('user_id')
-        if not user_id:
-            return Response({'error': 'user_id is required.'}, status=status.HTTP_400_BAD_REQUEST)
-        if int(user_id) == request.user.id:
+        try:
+            user_id = int(request.data.get('user_id'))
+        except (TypeError, ValueError):
+            return Response({'error': 'user_id is required and must be a number.'}, status=status.HTTP_400_BAD_REQUEST)
+        if user_id == request.user.id:
             return Response({'error': 'Use leave instead of removing yourself.'}, status=status.HTTP_400_BAD_REQUEST)
         deleted, _ = GroupMembership.objects.filter(group=group, student_id=user_id).delete()
         if not deleted:

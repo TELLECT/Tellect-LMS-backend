@@ -44,8 +44,10 @@ class GenerateCertificateView(APIView):
 
     def post(self, request):
         course_id = request.data.get('course_id')
-        if not course_id:
-            return Response({'error': 'course_id is required.'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            course_id = int(course_id)
+        except (TypeError, ValueError):
+            return Response({'error': 'course_id is required and must be a number.'}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
             enrollment = CourseEnrollment.objects.select_related('course').get(
@@ -63,9 +65,9 @@ class GenerateCertificateView(APIView):
             student=request.user,
             course=enrollment.course,
         )
+        if certificate.is_valid and not certificate.pdf_file:
+            generate_certificate_pdf(certificate)
         if created:
-            if not certificate.pdf_file:
-                generate_certificate_pdf(certificate)
             notify_certificate(certificate)
             return Response(
                 {'message': 'Certificate generated.', 'certificate': CertificateSerializer(certificate).data},

@@ -1,6 +1,7 @@
 import os
 import django
 from pathlib import Path
+from urllib.parse import urlsplit
 from decouple import config
 from datetime import timedelta
 
@@ -25,9 +26,7 @@ DEBUG_BACKEND_API_URL = os.environ.get("DEBUG_BACKEND_API_URL")
 if DEBUG_BACKEND_API_URL is None:
     DEBUG_BACKEND_API_URL = 'http://localhost'
 
-DEBUG_BACKEND_API_ADDR = DEBUG_BACKEND_API_URL.split('http://')[1]
-
-print(f'url={DEBUG_BACKEND_API_URL}, addr={DEBUG_BACKEND_API_ADDR}')
+DEBUG_BACKEND_API_ADDR = urlsplit(DEBUG_BACKEND_API_URL).hostname or 'localhost'
 
 # Render provides RENDER_EXTERNAL_HOSTNAME at runtime (e.g.
 # tellect-lms-backend.onrender.com). Include it automatically.
@@ -158,11 +157,9 @@ DATABASES = {
 
 DATABASE_URL = config('DATABASE_URL', default='')
 if DATABASE_URL:
-    try:
-        import dj_database_url
-        DATABASES['default'] = dj_database_url.parse(DATABASE_URL)
-    except ImportError:
-        pass
+    # Not optional: falling back to SQLite here would hide the real data.
+    import dj_database_url
+    DATABASES['default'] = dj_database_url.parse(DATABASE_URL)
 
 REDIS_URL = config('REDIS_URL', default='')
 if REDIS_URL:

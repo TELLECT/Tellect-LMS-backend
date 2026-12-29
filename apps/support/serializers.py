@@ -34,6 +34,12 @@ class SupportTicketCreateSerializer(serializers.ModelSerializer):
         fields = ['subject', 'description', 'priority']
 
 
+class SupportTicketUpdateSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = SupportTicket
+        fields = ['status', 'priority']
+
+
 class TicketReplyCreateSerializer(serializers.ModelSerializer):
     class Meta:
         model = TicketReply

@@ -8,6 +8,9 @@ class VideoAdmin(admin.ModelAdmin):
     search_fields = ['title']
     autocomplete_fields = ['lesson']
 
+    def get_changeform_initial_data(self, request):
+        return {'uploaded_by': request.user.pk, **super().get_changeform_initial_data(request)}
+
 
 @admin.register(VideoWatchProgress)
 class VideoWatchProgressAdmin(admin.ModelAdmin):

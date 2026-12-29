@@ -10,6 +10,12 @@ class QuestionSerializer(serializers.ModelSerializer):
         fields = ['id', 'text', 'option_a', 'option_b', 'option_c', 'option_d', 'order']
 
 
+class QuestionCreateSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Question
+        fields = ['text', 'option_a', 'option_b', 'option_c', 'option_d', 'correct_option', 'order']
+
+
 class CBTExamSerializer(serializers.ModelSerializer):
     class Meta:
         model = CBTExam

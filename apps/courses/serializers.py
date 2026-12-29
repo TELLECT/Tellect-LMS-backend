@@ -8,9 +8,30 @@ class CategorySerializer(serializers.ModelSerializer):
         fields = '__all__'
 
 class LessonSerializer(serializers.ModelSerializer):
+    """`content` is empty for a paid course the caller is not enrolled in."""
     class Meta:
         model = Lesson
         fields = '__all__'
+
+    def to_representation(self, lesson):
+        data = super().to_representation(lesson)
+        if not self._can_read(lesson.section.course):
+            data['content'] = ''
+        return data
+
+    def _can_read(self, course):
+        if course.price <= 0:
+            return True
+        request = self.context.get('request')
+        if not request or not request.user.is_authenticated:
+            return False
+        if request.user.role in ('ADMIN', 'INSTRUCTOR'):
+            return True
+        # Looked up once per response, not once per lesson.
+        if 'enrolled_course_ids' not in self.context:
+            self.context['enrolled_course_ids'] = set(
+                CourseEnrollment.objects.filter(student=request.user).values_list('course_id', flat=True))
+        return course.id in self.context['enrolled_course_ids']
 
 class CourseSectionSerializer(serializers.ModelSerializer):
     lessons = LessonSerializer(many=True, read_only=True)

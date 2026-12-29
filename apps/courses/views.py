@@ -1,3 +1,4 @@
+from django.db.models import Q
 from rest_framework import status, viewsets, filters
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -14,7 +15,7 @@ from .progress import recalc_enrollment_progress
 
 
 class CategoryViewSet(viewsets.ModelViewSet):
-    queryset = Category.objects.all()
+    queryset = Category.objects.order_by('id')
     serializer_class = CategorySerializer
 
     def get_permissions(self):
@@ -48,10 +49,15 @@ class CourseViewSet(viewsets.ModelViewSet):
         return [permission() for permission in permission_classes]
 
     def get_queryset(self):
-        queryset = Course.objects.filter(is_active=True)
-        if self.action == 'list' and not (self.request.user.is_authenticated and self.request.user.role in ['ADMIN', 'INSTRUCTOR']):
-            queryset = queryset.filter(is_published=True)
-        return queryset
+        queryset = Course.objects.filter(is_active=True).order_by('id')
+        user = self.request.user
+        if user.is_authenticated and user.role in ('ADMIN', 'INSTRUCTOR'):
+            return queryset
+        visible = Q(is_published=True)
+        if user.is_authenticated and self.action in ('retrieve', 'unenroll'):
+            # Students keep a course they are on if it is unpublished later.
+            visible |= Q(pk__in=CourseEnrollment.objects.filter(student=user).values('course'))
+        return queryset.filter(visible)
 
     def perform_create(self, serializer):
         serializer.save(instructor=self.request.user)
@@ -143,4 +149,4 @@ class MyCoursesViewSet(viewsets.ReadOnlyModelViewSet):
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        return CourseEnrollment.objects.filter(student=self.request.user).select_related('course')
+        return CourseEnrollment.objects.filter(student=self.request.user).select_related('course').order_by('id')

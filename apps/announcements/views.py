@@ -1,3 +1,6 @@
+import logging
+
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -6,6 +9,9 @@ from rest_framework.views import APIView
 from apps.authentication.permissions import IsInstructorOrAdmin
 from .models import Announcement
 from .serializers import AnnouncementSerializer
+
+
+logger = logging.getLogger(__name__)
 
 
 class AnnouncementsHomeView(APIView):
@@ -28,19 +34,7 @@ class AnnouncementListView(APIView):
 
     def get(self, request):
         from rest_framework.pagination import PageNumberPagination
-        now = timezone.now()
-        announcements = Announcement.objects.filter(is_published=True).order_by('-created_at')
-        announcements = announcements.filter(
-            models_q_expired(now)
-        )
-        if request.user.is_authenticated:
-            role = getattr(request.user, 'role', None)
-            if role == 'STUDENT':
-                announcements = announcements.filter(target_audience__in=['ALL', 'STUDENTS'])
-            elif role == 'INSTRUCTOR':
-                announcements = announcements.filter(target_audience__in=['ALL', 'INSTRUCTORS'])
-        else:
-            announcements = announcements.filter(target_audience='ALL')
+        announcements = visible_announcements(request.user)
         paginator = PageNumberPagination()
         page = paginator.paginate_queryset(announcements, request)
         serializer = AnnouncementSerializer(page if page is not None else announcements, many=True)
@@ -49,9 +43,18 @@ class AnnouncementListView(APIView):
         return Response(serializer.data)
 
 
-def models_q_expired(now):
-    from django.db.models import Q
-    return Q(expires_at__isnull=True) | Q(expires_at__gt=now)
+def visible_announcements(user):
+    """Published, unexpired announcements meant for this user."""
+    announcements = Announcement.objects.filter(
+        Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now()), is_published=True,
+    ).order_by('-created_at')
+    if not user.is_authenticated:
+        return announcements.filter(target_audience='ALL')
+    if user.role == 'STUDENT':
+        return announcements.filter(target_audience__in=['ALL', 'STUDENTS'])
+    if user.role == 'INSTRUCTOR':
+        return announcements.filter(target_audience__in=['ALL', 'INSTRUCTORS'])
+    return announcements
 
 
 class AnnouncementCreateView(APIView):
@@ -61,7 +64,8 @@ class AnnouncementCreateView(APIView):
         serializer = AnnouncementSerializer(data=request.data)
         if serializer.is_valid():
             announcement = serializer.save(author=request.user)
-            # Fan-out notification to matching audience (missing feature).
+            if not announcement.is_published:
+                return Response(serializer.data, status=status.HTTP_201_CREATED)
             try:
                 from apps.authentication.models import User
                 from apps.notifications.utils import create_notification
@@ -73,12 +77,12 @@ class AnnouncementCreateView(APIView):
                     qs = qs.filter(role='INSTRUCTOR')
                 for u in qs.iterator(chunk_size=500):
                     create_notification(
-                        u, f'New announcement: {announcement.title}',
+                        u, f'New announcement: {announcement.title}'[:255],
                         (announcement.content or '')[:200],
                         notification_type='info',
                     )
             except Exception:
-                pass
+                logger.exception('Could not notify everyone about announcement %s', announcement.pk)
             return Response(serializer.data, status=status.HTTP_201_CREATED)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
@@ -96,7 +100,11 @@ class AnnouncementDetailView(APIView):
             return None
 
     def get(self, request, pk):
-        announcement = self._get_object(pk)
+        # Staff also manage drafts and expired announcements.
+        if request.user.is_authenticated and request.user.role in ('ADMIN', 'INSTRUCTOR'):
+            announcement = self._get_object(pk)
+        else:
+            announcement = visible_announcements(request.user).filter(pk=pk).first()
         if not announcement:
             return Response({'error': 'Announcement not found.'}, status=status.HTTP_404_NOT_FOUND)
         return Response(AnnouncementSerializer(announcement).data)
