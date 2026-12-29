@@ -22,7 +22,7 @@ PASSWORD = 'LocalTest123!'
 ADMIN = 'admin@local.test'
 TEACHER = 'teacher@local.test'
 STUDENTS = {
-    'student@local.test': 'Ada Local',      # the phone
+    'student@local.test': 'Jeremaiah',      # the phone
     'spare@local.test': 'Spare Student',    # to be deleted
     'auto@local.test': 'Auto Student',      # automated tests
     'auto2@local.test': 'Auto Two',

@@ -11,6 +11,7 @@ from .serializers import (
     TicketReplyCreateSerializer,
     TicketReplySerializer,
 )
+from .services import after_staff_reply
 
 
 class SupportHomeView(APIView):
@@ -104,8 +105,7 @@ class TicketReplyView(APIView):
             message=serializer.validated_data['message'],
             is_staff_reply=is_admin,
         )
-        if is_admin and ticket.status == 'open':
-            ticket.status = 'in_progress'
-            ticket.save()
+        if is_admin:
+            after_staff_reply(reply)
 
         return Response(TicketReplySerializer(reply).data, status=status.HTTP_201_CREATED)

@@ -1,5 +1,3 @@
-import logging
-
 from django.db.models import Q
 from django.utils import timezone
 from rest_framework import status
@@ -9,9 +7,7 @@ from rest_framework.views import APIView
 from apps.authentication.permissions import IsInstructorOrAdmin
 from .models import Announcement
 from .serializers import AnnouncementSerializer
-
-
-logger = logging.getLogger(__name__)
+from .services import notify_audience
 
 
 class AnnouncementsHomeView(APIView):
@@ -64,25 +60,8 @@ class AnnouncementCreateView(APIView):
         serializer = AnnouncementSerializer(data=request.data)
         if serializer.is_valid():
             announcement = serializer.save(author=request.user)
-            if not announcement.is_published:
-                return Response(serializer.data, status=status.HTTP_201_CREATED)
-            try:
-                from apps.authentication.models import User
-                from apps.notifications.utils import create_notification
-                audience = announcement.target_audience
-                qs = User.objects.filter(is_active=True, is_verified=True)
-                if audience == 'STUDENTS':
-                    qs = qs.filter(role='STUDENT')
-                elif audience == 'INSTRUCTORS':
-                    qs = qs.filter(role='INSTRUCTOR')
-                for u in qs.iterator(chunk_size=500):
-                    create_notification(
-                        u, f'New announcement: {announcement.title}'[:255],
-                        (announcement.content or '')[:200],
-                        notification_type='info',
-                    )
-            except Exception:
-                logger.exception('Could not notify everyone about announcement %s', announcement.pk)
+            if announcement.is_published:
+                notify_audience(announcement)
             return Response(serializer.data, status=status.HTTP_201_CREATED)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 

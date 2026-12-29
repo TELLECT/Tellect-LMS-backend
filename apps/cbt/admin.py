@@ -2,9 +2,19 @@ from django.contrib import admin
 from .models import CBTExam, Question, CBTAttempt, QuestionAnswer
 
 
+class QuestionInline(admin.StackedInline):
+    model = Question
+    extra = 1
+
+
 @admin.register(CBTExam)
 class CBTExamAdmin(admin.ModelAdmin):
     list_display = ['title', 'course', 'duration_minutes', 'total_questions', 'pass_score', 'is_active']
+    list_filter = ['is_active', 'course']
+    search_fields = ['title', 'course__title']
+    # Counted from the questions themselves.
+    exclude = ['total_questions']
+    inlines = [QuestionInline]
 
 
 @admin.register(Question)

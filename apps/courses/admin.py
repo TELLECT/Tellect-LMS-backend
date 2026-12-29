@@ -1,5 +1,5 @@
-from django.contrib import admin
-from .models import Course, CourseSection, Lesson, CourseEnrollment
+from django.contrib import admin, messages
+from .models import Category, Course, CourseSection, Lesson, CourseEnrollment
 
 
 class LessonInline(admin.TabularInline):
@@ -18,6 +18,37 @@ class CourseAdmin(admin.ModelAdmin):
     list_filter = ['is_active', 'is_published', 'category']
     search_fields = ['title', 'instructor__full_name', 'instructor__email']
     inlines = [CourseSectionInline]
+    actions = ['publish', 'unpublish']
+
+    def get_changeform_initial_data(self, request):
+        # A course added here is normally meant to be seen at once.
+        return {'instructor': request.user.pk, 'is_published': True,
+                **super().get_changeform_initial_data(request)}
+
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        if not (obj.is_published and obj.is_active):
+            self.message_user(
+                request,
+                f'Students cannot see "{obj.title}" until both "Is published" and "Is active" are ticked.',
+                messages.WARNING,
+            )
+
+    @admin.action(description='Publish selected courses (students can see them)')
+    def publish(self, request, queryset):
+        count = queryset.update(is_published=True, is_active=True)
+        self.message_user(request, f'{count} course(s) are now visible to students.')
+
+    @admin.action(description='Hide selected courses from students')
+    def unpublish(self, request, queryset):
+        count = queryset.update(is_published=False)
+        self.message_user(request, f'{count} course(s) are now hidden.')
+
+
+@admin.register(Category)
+class CategoryAdmin(admin.ModelAdmin):
+    list_display = ['name', 'description']
+    search_fields = ['name']
 
 
 @admin.register(CourseSection)

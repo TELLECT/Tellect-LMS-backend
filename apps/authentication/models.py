@@ -28,6 +28,7 @@ class User(AbstractBaseUser, PermissionsMixin):
         ('300', '300 Level'),
         ('400', '400 Level'),
         ('500', '500 Level'),
+        ('600', '600 Level'),  # medicine, pharmacy, veterinary
     ]
 
     ROLE_CHOICES = [
