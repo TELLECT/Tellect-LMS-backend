@@ -22,7 +22,7 @@ class PdfsHomeView(APIView):
 
     def get(self, request):
         return Response({
-            "name": "Tellect LMS PDFs API",
+            "name": "Tellect Campus PDFs API",
             "endpoints": {
                 "course_pdfs": "course/<int:course_id>/",
                 "upload": "upload/",

@@ -18,7 +18,7 @@ class AnalyticsHomeView(APIView):
 
     def get(self, request):
         return Response({
-            'name': 'Tellect LMS Analytics API',
+            'name': 'Tellect Campus Analytics API',
             'status': 'active',
             'endpoints': {
                 'overview': 'overview/',

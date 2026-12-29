@@ -14,7 +14,7 @@ class VideosHomeView(APIView):
 
     def get(self, request):
         return Response({
-            "name": "Tellect LMS Videos API",
+            "name": "Tellect Campus Videos API",
             "endpoints": {
                 "course_videos": "course/<int:course_id>/",
                 "upload": "upload/",

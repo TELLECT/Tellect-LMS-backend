@@ -11,7 +11,7 @@ class NotificationsHomeView(APIView):
 
     def get(self, request):
         return Response({
-            'name': 'Tellect LMS Notifications API',
+            'name': 'Tellect Campus Notifications API',
             'status': 'active',
             'endpoints': {
                 'list': 'list/',

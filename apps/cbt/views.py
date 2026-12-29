@@ -68,7 +68,7 @@ class CbtHomeView(APIView):
 
     def get(self, request):
         return Response({
-            "name": "Tellect LMS CBT API",
+            "name": "Tellect Campus CBT API",
             "endpoints": {
                 "course_exams": "course/<int:course_id>/",
                 "exam_detail": "<int:exam_id>/",

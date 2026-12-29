@@ -15,7 +15,7 @@ class CertificatesHomeView(APIView):
 
     def get(self, request):
         return Response({
-            'name': 'Tellect LMS Certificates API',
+            'name': 'Tellect Campus Certificates API',
             'status': 'active',
             'endpoints': {
                 'my_certificates': 'my/',

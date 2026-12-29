@@ -54,7 +54,7 @@ class AuthHomeView(APIView):
 
     def get(self, request):
         return Response({
-            "name": "Tellect LMS Auth API",
+            "name": "Tellect Campus Auth API",
             "endpoints": {
                 "register": "register/",
                 "verify_otp": "verify-otp/",

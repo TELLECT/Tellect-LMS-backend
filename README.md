@@ -1,4 +1,4 @@
-# Tellect LMS Backend
+# Tellect Campus Backend
 
 An MVP implementation of the Tellect Learning Management System backend built with Django REST Framework.
 

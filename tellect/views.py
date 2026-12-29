@@ -37,7 +37,7 @@ class ApiHomeView(APIView):
             }
         
         response_data = {
-            "name": "Tellect LMS API",
+            "name": "Tellect Campus API",
             "version": "2.0.0",
             "description": "Learning Management System Backend API",
             "documentation": {
@@ -170,7 +170,7 @@ class RootHomeView(APIView):
         api_url = request.build_absolute_uri('/api/')
         
         return Response({
-            "name": "Tellect LMS Backend",
+            "name": "Tellect Campus Backend",
             "tagline": "Modern Learning Management System",
             "version": "2.0.0",
             "api": {

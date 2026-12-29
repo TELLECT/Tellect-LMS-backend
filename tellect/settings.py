@@ -286,7 +286,7 @@ EMAIL_USE_TLS = config('EMAIL_USE_TLS', default=True, cast=bool)
 EMAIL_HOST_USER = config('EMAIL_HOST_USER', default='')
 EMAIL_HOST_PASSWORD = config('EMAIL_HOST_PASSWORD', default='')
 EMAIL_TIMEOUT = config('EMAIL_TIMEOUT', default=10, cast=int)
-DEFAULT_FROM_EMAIL = config('DEFAULT_FROM_EMAIL', default='Tellect LMS <no-reply@tellect.com>')
+DEFAULT_FROM_EMAIL = config('DEFAULT_FROM_EMAIL', default='Tellect Campus <no-reply@tellect.com>')
 FRONTEND_URL = config('FRONTEND_URL', default='http://localhost:3000')
 
 # Upload limits (defense in depth; serializers enforce per-type limits too).
@@ -318,8 +318,8 @@ if render_hostname and f"https://{render_hostname}" not in CORS_ALLOWED_ORIGINS:
     CORS_ALLOWED_ORIGINS.append(f"https://{render_hostname}")
 
 SPECTACULAR_SETTINGS = {
-    'TITLE': 'Tellect LMS Back-End API',
-    'DESCRIPTION': 'API description for Tellect LMS',
+    'TITLE': 'Tellect Campus Back-End API',
+    'DESCRIPTION': 'API description for Tellect Campus',
     'VERSION': '1.0.0',
     'SERVE_INCLUDE_SCHEMA': False,
 }

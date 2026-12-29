@@ -1,4 +1,4 @@
-/api/groups/{pk}/members-progress/# Tellect LMS Backend — Complete API Reference
+/api/groups/{pk}/members-progress/# Tellect Campus Backend — Complete API Reference
 
 Base URL (local): `http://127.0.0.1:8000`
 

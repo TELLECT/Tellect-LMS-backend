@@ -19,7 +19,7 @@ class SupportHomeView(APIView):
 
     def get(self, request):
         return Response({
-            'name': 'Tellect LMS Support API',
+            'name': 'Tellect Campus Support API',
             'status': 'active',
             'endpoints': {
                 'tickets': 'tickets/',
