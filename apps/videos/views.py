@@ -3,7 +3,7 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, AllowAny, IsAdminUser
 from rest_framework.pagination import PageNumberPagination
-from apps.authentication.permissions import IsInstructorOrAdmin
+from apps.authentication.permissions import IsAdmin, IsInstructorOrAdmin, check_can_manage
 from apps.courses.progress import is_enrolled, mark_lesson_complete_for_user
 from .models import Video, VideoWatchProgress
 from .serializers import VideoSerializer, VideoUploadSerializer, VideoWatchProgressSerializer
@@ -72,9 +72,9 @@ class VideoUploadView(APIView):
     def post(self, request):
         serializer = VideoUploadSerializer(data=request.data)
         if serializer.is_valid():
-            video_file = request.data.get('video_file')
-            size_mb = video_file.size / (1024 * 1024) if video_file else 0
-            video = serializer.save(uploaded_by=request.user, status='pending', file_size_mb=round(size_mb, 2))
+            if serializer.validated_data.get('lesson'):
+                check_can_manage(request.user, serializer.validated_data['lesson'].section.course)
+            video = serializer.save(uploaded_by=request.user, status='pending')
             return Response(VideoSerializer(video).data, status=status.HTTP_201_CREATED)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
@@ -124,7 +124,7 @@ class RecentlyWatchedView(APIView):
 
 
 class ApproveVideoView(APIView):
-    permission_classes = [IsInstructorOrAdmin]
+    permission_classes = [IsAdmin]
 
     def post(self, request, pk):
         try:
@@ -138,7 +138,7 @@ class ApproveVideoView(APIView):
 
 
 class RejectVideoView(APIView):
-    permission_classes = [IsInstructorOrAdmin]
+    permission_classes = [IsAdmin]
 
     def post(self, request, pk):
         try:

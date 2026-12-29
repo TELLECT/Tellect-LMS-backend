@@ -1,6 +1,7 @@
 from django.db import models
 from django.conf import settings
 from apps.courses.models import Course, Lesson
+from .duration import read_duration
 
 class Video(models.Model):
     STATUS_CHOICES = [
@@ -25,6 +26,13 @@ class Video(models.Model):
     class Meta:
         app_label = 'videos'
         ordering = ['-created_at']
+
+    def save(self, *args, **kwargs):
+        # A new or replaced file, from the API or the admin.
+        if self.video_file and not self.video_file._committed:
+            self.file_size_mb = round(self.video_file.size / (1024 * 1024), 2)
+            self.duration_seconds = read_duration(self.video_file) or self.duration_seconds
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return self.title

@@ -1,10 +1,10 @@
 from rest_framework import serializers
-from apps.authentication.serializers import UserProfileSerializer
+from apps.authentication.serializers import PublicProfileSerializer
 from .models import StudyGroup, GroupMembership
 
 
 class GroupMembershipSerializer(serializers.ModelSerializer):
-    student = UserProfileSerializer(read_only=True)
+    student = PublicProfileSerializer(read_only=True)
 
     class Meta:
         model = GroupMembership
@@ -13,7 +13,7 @@ class GroupMembershipSerializer(serializers.ModelSerializer):
 
 class StudyGroupSerializer(serializers.ModelSerializer):
     memberships = GroupMembershipSerializer(many=True, read_only=True)
-    created_by = UserProfileSerializer(read_only=True)
+    created_by = PublicProfileSerializer(read_only=True)
 
     class Meta:
         model = StudyGroup

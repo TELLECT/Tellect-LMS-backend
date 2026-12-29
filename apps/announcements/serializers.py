@@ -1,10 +1,10 @@
 from rest_framework import serializers
-from apps.authentication.serializers import UserProfileSerializer
+from apps.authentication.serializers import PublicProfileSerializer
 from .models import Announcement
 
 
 class AnnouncementSerializer(serializers.ModelSerializer):
-    author_details = UserProfileSerializer(source='author', read_only=True)
+    author_details = PublicProfileSerializer(source='author', read_only=True)
     is_active = serializers.BooleanField(read_only=True)
 
     class Meta:

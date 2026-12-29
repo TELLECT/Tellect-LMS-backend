@@ -8,7 +8,7 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.pagination import PageNumberPagination
-from apps.authentication.permissions import IsInstructorOrAdmin
+from apps.authentication.permissions import IsInstructorOrAdmin, check_can_manage
 from apps.courses.progress import is_enrolled
 from apps.notifications.utils import create_notification
 from .models import CBTExam, Question, CBTAttempt, QuestionAnswer
@@ -286,6 +286,7 @@ class CreateExamView(APIView):
     def post(self, request):
         serializer = CBTExamSerializer(data=request.data)
         if serializer.is_valid():
+            check_can_manage(request.user, serializer.validated_data['course'])
             serializer.save()
             return Response(serializer.data, status=status.HTTP_201_CREATED)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
@@ -296,9 +297,10 @@ class AddQuestionView(APIView):
 
     def post(self, request, exam_id):
         try:
-            exam = CBTExam.objects.get(pk=exam_id)
+            exam = CBTExam.objects.select_related('course').get(pk=exam_id)
         except CBTExam.DoesNotExist:
             return Response({'error': 'Exam not found.'}, status=status.HTTP_404_NOT_FOUND)
+        check_can_manage(request.user, exam.course)
         serializer = QuestionCreateSerializer(data=request.data)
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)

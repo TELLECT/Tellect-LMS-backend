@@ -3,7 +3,7 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.pagination import PageNumberPagination
-from apps.authentication.permissions import IsInstructorOrAdmin
+from apps.authentication.permissions import IsInstructorOrAdmin, check_can_manage
 from apps.courses.progress import is_enrolled, mark_lesson_complete_for_user
 from .models import PDFMaterial, PDFReadProgress
 from .serializers import PDFMaterialSerializer, PDFReadProgressSerializer
@@ -64,6 +64,8 @@ class PDFUploadView(APIView):
     def post(self, request):
         serializer = PDFMaterialSerializer(data=request.data)
         if serializer.is_valid():
+            if serializer.validated_data.get('lesson'):
+                check_can_manage(request.user, serializer.validated_data['lesson'].section.course)
             serializer.save(uploaded_by=request.user)
             return Response(serializer.data, status=status.HTTP_201_CREATED)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)

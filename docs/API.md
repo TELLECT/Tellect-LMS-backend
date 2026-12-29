@@ -139,6 +139,22 @@ or
 | `date_joined`  | string (datetime)   | Read-only                                     |
 
 
+### PublicProfile
+
+What the API shares about other people. Contact details are only in one's own **UserProfile**.
+
+| Field        | Type                | Notes                              |
+| ------------ | ------------------- | ---------------------------------- |
+| `id`         | integer             |                                    |
+| `full_name`  | string              |                                    |
+| `university` | string              |                                    |
+| `department` | string              |                                    |
+| `level`      | string              |                                    |
+| `role`       | string              | `STUDENT` | `INSTRUCTOR` | `ADMIN` |
+| `bio`        | string | null       |                                    |
+| `avatar`     | string (uri) | null |                                    |
+
+
 ### Category
 
 
@@ -159,7 +175,7 @@ or
 | `description`        | string              | Required on create                   |
 | `thumbnail`          | string (uri) | null | Optional, image upload               |
 | `instructor`         | integer             | User ID; set automatically on create |
-| `instructor_details` | UserProfile         | Read-only nested object              |
+| `instructor_details` | PublicProfile       | Read-only nested object              |
 | `category`           | integer | null      | Category ID                          |
 | `category_details`   | Category            | Read-only nested object              |
 | `price`              | string (decimal)    | Default `"0.00"`                     |
@@ -227,7 +243,7 @@ Extends **Course** with:
 | `description`      | string              | Optional                                       |
 | `video_file`       | string (uri)        | Video file URL                                 |
 | `thumbnail`        | string (uri) | null | Optional                                       |
-| `duration_seconds` | integer             | Default `0`                                    |
+| `duration_seconds` | integer             | Read from file                                 |
 | `is_downloadable`  | boolean             | Default `false`                                |
 | `status`           | string              | `pending` | `approved` | `rejected`, read-only |
 | `rejection_reason` | string              | Read-only                                      |
@@ -373,7 +389,7 @@ Extends **Course** with:
 | `id`          | integer                  | Read-only          |
 | `name`        | string                   | Required on create |
 | `description` | string                   | Optional           |
-| `created_by`  | UserProfile              | Read-only          |
+| `created_by`  | PublicProfile            | Read-only          |
 | `memberships` | array of GroupMembership | Read-only          |
 | `created_at`  | string (datetime)        | Read-only          |
 | `is_active`   | boolean                  | Default `true`     |
@@ -385,7 +401,7 @@ Extends **Course** with:
 | Field       | Type              | Notes              |
 | ----------- | ----------------- | ------------------ |
 | `id`        | integer           | Read-only          |
-| `student`   | UserProfile       | Read-only          |
+| `student`   | PublicProfile     | Read-only          |
 | `joined_at` | string (datetime) | Read-only          |
 | `role`      | string            | `member` | `admin` |
 
@@ -1441,7 +1457,6 @@ Partial update of TodoItem fields
 | ------------------------------------ | ----------------------------------------------- |
 | `student.id`                         | integer                                         |
 | `student.full_name`                  | string                                          |
-| `student.email`                      | string (email)                                  |
 | `role`                               | string                                          |
 | `pdf_stats.total_pdfs_read`          | integer                                         |
 | `pdf_stats.total_time_spent_minutes` | integer                                         |

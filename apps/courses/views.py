@@ -4,7 +4,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from django_filters.rest_framework import DjangoFilterBackend
-from apps.authentication.permissions import IsInstructorOrAdmin
+from apps.authentication.permissions import IsInstructorOrAdmin, check_can_manage
 from .models import Category, Course, CourseSection, Lesson, CourseEnrollment, LessonProgress
 from .serializers import (
     CategorySerializer, CourseSerializer, CourseDetailSerializer,
@@ -24,6 +24,29 @@ class CategoryViewSet(viewsets.ModelViewSet):
         else:
             permission_classes = [IsInstructorOrAdmin]
         return [permission() for permission in permission_classes]
+
+
+class CoursePartViewSet(viewsets.ModelViewSet):
+    """Something inside a course, which only that course's managers may change."""
+    parent_field = None
+
+    def _check(self, parent):
+        check_can_manage(self.request.user, parent if isinstance(parent, Course) else parent.course)
+
+    def perform_create(self, serializer):
+        self._check(serializer.validated_data[self.parent_field])
+        serializer.save()
+
+    def perform_update(self, serializer):
+        self._check(getattr(serializer.instance, self.parent_field))
+        # It may also be moved, so check where it is going.
+        if self.parent_field in serializer.validated_data:
+            self._check(serializer.validated_data[self.parent_field])
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        self._check(getattr(instance, self.parent_field))
+        instance.delete()
 
 
 class CourseViewSet(viewsets.ModelViewSet):
@@ -62,6 +85,14 @@ class CourseViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         serializer.save(instructor=self.request.user)
 
+    def perform_update(self, serializer):
+        check_can_manage(self.request.user, serializer.instance)
+        serializer.save()
+
+    def perform_destroy(self, course):
+        check_can_manage(self.request.user, course)
+        course.delete()
+
     @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated])
     def enroll(self, request, pk=None):
         course = self.get_object()
@@ -83,7 +114,8 @@ class CourseViewSet(viewsets.ModelViewSet):
         return Response({'message': 'Unenrolled successfully.'}, status=status.HTTP_200_OK)
 
 
-class CourseSectionViewSet(viewsets.ModelViewSet):
+class CourseSectionViewSet(CoursePartViewSet):
+    parent_field = 'course'
     queryset = CourseSection.objects.select_related('course').all()
     serializer_class = CourseSectionSerializer
 
@@ -104,7 +136,8 @@ class CourseSectionViewSet(viewsets.ModelViewSet):
         return qs.filter(course__is_published=True, course__is_active=True)
 
 
-class LessonViewSet(viewsets.ModelViewSet):
+class LessonViewSet(CoursePartViewSet):
+    parent_field = 'section'
     queryset = Lesson.objects.select_related('section__course').all()
     serializer_class = LessonSerializer
 

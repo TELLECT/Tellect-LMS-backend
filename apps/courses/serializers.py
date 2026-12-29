@@ -1,5 +1,5 @@
 from rest_framework import serializers
-from apps.authentication.serializers import UserProfileSerializer
+from apps.authentication.serializers import PublicProfileSerializer
 from .models import Category, Course, CourseSection, Lesson, CourseEnrollment, LessonProgress
 
 class CategorySerializer(serializers.ModelSerializer):
@@ -41,7 +41,7 @@ class CourseSectionSerializer(serializers.ModelSerializer):
         fields = '__all__'
 
 class CourseSerializer(serializers.ModelSerializer):
-    instructor_details = UserProfileSerializer(source='instructor', read_only=True)
+    instructor_details = PublicProfileSerializer(source='instructor', read_only=True)
     category_details = CategorySerializer(source='category', read_only=True)
 
     class Meta:

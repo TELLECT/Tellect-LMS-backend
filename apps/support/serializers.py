@@ -1,10 +1,10 @@
 from rest_framework import serializers
-from apps.authentication.serializers import UserProfileSerializer
+from apps.authentication.serializers import PublicProfileSerializer, UserProfileSerializer
 from .models import SupportTicket, TicketReply
 
 
 class TicketReplySerializer(serializers.ModelSerializer):
-    sender_details = UserProfileSerializer(source='sender', read_only=True)
+    sender_details = PublicProfileSerializer(source='sender', read_only=True)
 
     class Meta:
         model = TicketReply

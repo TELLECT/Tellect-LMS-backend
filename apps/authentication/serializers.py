@@ -75,6 +75,14 @@ class UserProfileSerializer(serializers.ModelSerializer):
         return value
 
 
+class PublicProfileSerializer(serializers.ModelSerializer):
+    """What other people may see of a user: no email or phone number."""
+    class Meta:
+        model = User
+        fields = ['id', 'full_name', 'university', 'department', 'level', 'role', 'bio', 'avatar']
+        read_only_fields = fields
+
+
 class PasswordResetRequestSerializer(serializers.Serializer):
     email = serializers.EmailField()
 
