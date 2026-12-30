@@ -1,4 +1,4 @@
-/api/groups/{pk}/members-progress/# Tellect Campus Backend — Complete API Reference
+# Tellect Campus Backend — Complete API Reference
 
 Base URL (local): `http://127.0.0.1:8000`
 
@@ -1521,7 +1521,7 @@ Called by Monnify, signed with `monnify-signature` (HMAC-SHA512 of the body). It
 ### GET `/api/payments/history/`
 
 **Auth:** Bearer token required  
-**Response `200`:** Array of **Transaction**
+**Response `200`:** Paginated **Transaction**
 
 ---
 
