@@ -13,7 +13,7 @@ cd "$(dirname "$0")"
 LAN_IP="${LAN_IP:-$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')}"
 export DATABASE_URL="sqlite:///$PWD/phone_test.sqlite3"
 export REDIS_URL= AWS_ACCESS_KEY_ID= AWS_SECRET_ACCESS_KEY= AWS_STORAGE_BUCKET_NAME=
-export PAYSTACK_SECRET_KEY= PAYSTACK_PUBLIC_KEY= PAYSTACK_MOCK_MODE=True
+export MONNIFY_API_KEY= MONNIFY_SECRET_KEY= MONNIFY_CONTRACT_CODE= BREVO_API_KEY= AWS_S3_ENDPOINT_URL=
 export EMAIL_BACKEND=django.core.mail.backends.console.EmailBackend EMAIL_HOST=
 export ENVIRONMENT=development DEBUG=True MAINTENANCE_MODE=False PYTHONUNBUFFERED=1
 export ALLOWED_HOSTS="localhost,127.0.0.1,$LAN_IP"

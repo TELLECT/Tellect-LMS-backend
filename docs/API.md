@@ -416,7 +416,8 @@ Extends **Course** with:
 | `course`     | integer           | Course ID                                     |
 | `amount`     | string (decimal)  | Read-only                                     |
 | `reference`  | string            | Gateway reference, read-only                  |
-| `gateway`    | string            | `PAYSTACK` | `FLUTTERWAVE` | `STRIPE`         |
+| `course_title` | string           |
+| `gateway`    | string            | `MONNIFY` | `PAYSTACK` | `FLUTTERWAVE` | `STRIPE`         |
 | `status`     | string            | `PENDING` | `SUCCESS` | `FAILED` | `REFUNDED` |
 | `created_at` | string (datetime) | Read-only                                     |
 | `updated_at` | string (datetime) | Read-only                                     |
@@ -1491,33 +1492,29 @@ Partial update of TodoItem fields
 
 
 **Response `400`:** Already enrolled — `{ "message": "Already enrolled" }`  
-**Response `404`:** `{ "error": "Course not found" }`
+**Response `404`:** `{ "error": "Course not found" }`  
+**Response `501`:** payments are not set up on this server  
+**Response `502`:** Monnify could not be reached
+
+Open `checkout_url` in a browser. When the student comes back, call verify.
 
 ---
 
-### POST `/api/payments/webhook/paystack/`
+### GET `/api/payments/verify/{reference}/`
 
-**Auth:** Public (Paystack signature required)
+**Auth:** Bearer token required. Only the student's own payments.
 
-**Headers**
+Asks Monnify and, when fully paid, enrols the student.
 
+**Response `200`:** `{ "status": "PENDING" | "SUCCESS" | "FAILED" | "REFUNDED", "reference": string }`  
+**Response `404`:** not this student's payment  
+**Response `502`:** Monnify could not be reached; try again
 
-| Header                 | Required |
-| ---------------------- | -------- |
-| `x-paystack-signature` | Yes      |
+---
 
+### POST `/api/payments/webhook/monnify/`
 
-**Request body:** Raw Paystack webhook JSON payload
-
-**Response `200`**
-
-
-| Field    | Type   |
-| -------- | ------ |
-| `status` | string |
-
-
-On `charge.success`, enrolls the user in the course.
+Called by Monnify, signed with `monnify-signature` (HMAC-SHA512 of the body). It only makes the server run the same check as verify.
 
 ---
 

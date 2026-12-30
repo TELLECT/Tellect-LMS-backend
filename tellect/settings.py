@@ -66,6 +66,8 @@ if ENVIRONMENT == 'production' and REQUEST_DEBUG_MIDDLEWARE:
 # HTTPS / cookie hardening. Enabled automatically in production.
 if not DEBUG:
     SECURE_SSL_REDIRECT = config('SECURE_SSL_REDIRECT', default=ENVIRONMENT == 'production', cast=bool)
+    # The host checks these from inside, without HTTPS.
+    SECURE_REDIRECT_EXEMPT = [r'^health/$', r'^ready/$']
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
     SECURE_HSTS_SECONDS = config('SECURE_HSTS_SECONDS', default=31536000 if ENVIRONMENT == 'production' else 0, cast=int)
@@ -208,7 +210,18 @@ AWS_S3_REGION_NAME = config('AWS_S3_REGION_NAME', default='us-east-1')
 AWS_S3_CUSTOM_DOMAIN = config('AWS_S3_CUSTOM_DOMAIN', default='')
 # Never default to public-read. Course content must not be world-readable
 # unless explicitly configured.
-AWS_DEFAULT_ACL = config('AWS_DEFAULT_ACL', default='private')
+AWS_DEFAULT_ACL = config('AWS_DEFAULT_ACL', default='private') or None
+# Two files with the same name must not replace each other.
+AWS_S3_FILE_OVERWRITE = False
+# Cloudflare R2, Backblaze B2 and others speak S3 at their own address. They
+# have no ACLs, and may refuse the checksums newer boto3 versions add.
+AWS_S3_ENDPOINT_URL = config('AWS_S3_ENDPOINT_URL', default='') or None
+if AWS_S3_ENDPOINT_URL:
+    from botocore.config import Config
+    AWS_DEFAULT_ACL = None
+    AWS_S3_CLIENT_CONFIG = Config(
+        signature_version='s3v4', s3={'addressing_style': 'path'},
+        request_checksum_calculation='when_required', response_checksum_validation='when_required')
 AWS_S3_OBJECT_PARAMETERS = {'CacheControl': 'max-age=86400'}
 AWS_QUERYSTRING_AUTH = config('AWS_QUERYSTRING_AUTH', default=True, cast=bool)
 AWS_QUERYSTRING_EXPIRE = config('AWS_QUERYSTRING_EXPIRE', default=3600, cast=int)
@@ -244,17 +257,20 @@ REST_FRAMEWORK = {
         'tellect.throttling.UserThrottle',
         'tellect.throttling.ScopedThrottle',
     ],
+    # A whole campus can share one internet address, so the limits per address
+    # are wide. Each account is protected by `account`, and each code by its
+    # five tries. Change one with e.g. THROTTLE_REGISTER=500/hour.
     'DEFAULT_THROTTLE_RATES': {
-        # Global safety nets (tightened from 100/1000 per min).
-        'anon': '60/minute',
-        'user': '300/minute',
-        # Sensitive auth endpoints - brute-force protection.
-        'register': '10/hour',
-        'login': '10/minute',
-        'otp': '10/hour',
-        'password_reset': '5/hour',
-        # Per email address, whoever is asking.
-        'account': '30/hour',
+        scope: config(f'THROTTLE_{scope.upper()}', default=rate) for scope, rate in {
+            'anon': '600/minute',
+            'user': '300/minute',
+            'register': '200/hour',
+            'login': '100/minute',
+            'otp': '300/hour',
+            'password_reset': '100/hour',
+            # Per email address, whoever is asking.
+            'account': '30/hour',
+        }.items()
     }
 }
 
@@ -275,10 +291,13 @@ SIMPLE_JWT = {
     'AUTH_HEADER_TYPES': ('Bearer',),
 }
 
-# Email: console backend for local dev, SMTP when configured.
+# Email: Brevo when its key is set, console for local dev, otherwise SMTP.
+BREVO_API_KEY = config('BREVO_API_KEY', default='')
 EMAIL_BACKEND = config(
     'EMAIL_BACKEND',
-    default='django.core.mail.backends.console.EmailBackend' if DEBUG else 'django.core.mail.backends.smtp.EmailBackend',
+    default='apps.authentication.brevo.EmailBackend' if BREVO_API_KEY
+    else 'django.core.mail.backends.console.EmailBackend' if DEBUG
+    else 'django.core.mail.backends.smtp.EmailBackend',
 )
 EMAIL_HOST = config('EMAIL_HOST', default='')
 EMAIL_PORT = config('EMAIL_PORT', default=587, cast=int)
@@ -348,14 +367,9 @@ LOGGING = {
     },
 }
 
-PAYSTACK_SECRET_KEY = config('PAYSTACK_SECRET_KEY', default='')
-PAYSTACK_PUBLIC_KEY = config('PAYSTACK_PUBLIC_KEY', default='')
-# When True (dev only), checkout returns a mock URL and webhook signature
-# checks can be bypassed with the test header. Never enable in production.
-PAYSTACK_MOCK_MODE = config('PAYSTACK_MOCK_MODE', default=DEBUG, cast=bool)
-if ENVIRONMENT == 'production' and PAYSTACK_MOCK_MODE:
-    from django.core.exceptions import ImproperlyConfigured
-    raise ImproperlyConfigured('PAYSTACK_MOCK_MODE must be False in production.')
-if ENVIRONMENT == 'production' and not PAYSTACK_SECRET_KEY:
-    from django.core.exceptions import ImproperlyConfigured
-    raise ImproperlyConfigured('PAYSTACK_SECRET_KEY must be set in production.')
+# Without these, paid courses cannot be bought and the app offers a request
+# instead. Real payments: MONNIFY_BASE_URL=https://api.monnify.com
+MONNIFY_API_KEY = config('MONNIFY_API_KEY', default='')
+MONNIFY_SECRET_KEY = config('MONNIFY_SECRET_KEY', default='')
+MONNIFY_CONTRACT_CODE = config('MONNIFY_CONTRACT_CODE', default='')
+MONNIFY_BASE_URL = config('MONNIFY_BASE_URL', default='https://sandbox.monnify.com').rstrip('/')

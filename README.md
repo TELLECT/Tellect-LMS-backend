@@ -19,8 +19,8 @@ An MVP implementation of the Tellect Learning Management System backend built wi
 - Basic watch progress and PDF read progress mocked using API endpoints for the respective content viewing tracking.
 
 ### 4. Enrollment & Payments
-- Checkout endpoints and Webhook endpoints established for Paystack integration (`apps/payments/`).
-- Webhook signature verification guarantees secure requests from Paystack to update Transaction metadata and auto-enroll students (NFR-13).
+- Checkout endpoints and Webhook endpoints established for Monnify integration (`apps/payments/`).
+- Webhook signature verification guarantees secure requests from Monnify to update Transaction metadata and auto-enroll students (NFR-13).
 
 ### 5. Assessments & Quizzes
 - Simple Computer Based Testing (CBT) integrated. Instructors can define questions directly mapped to courses/lessons, with automated grading available.

@@ -1,7 +1,5 @@
-import json
 from datetime import timedelta
 
-from django.test import override_settings
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
@@ -11,7 +9,6 @@ from apps.cbt.models import CBTExam
 from apps.courses.models import Course, CourseEnrollment, CourseSection, Lesson
 from apps.groups.models import GroupMembership, StudyGroup
 from apps.notifications.models import Notification
-from apps.payments.models import Transaction
 from apps.pdfs.models import PDFMaterial
 from apps.support.models import SupportTicket
 
@@ -132,16 +129,3 @@ class RegressionTests(APITestCase):
         self.assertEqual(user.role, 'ADMIN')
         reply = self.post('/api/auth/login/', {'email': 'boss@example.com', 'password': 'pw-for-test'})
         self.assertEqual(reply.status_code, 200)
-
-    @override_settings(PAYSTACK_MOCK_MODE=True)
-    def test_repeated_webhook_does_not_undo_refund(self):
-        txn = Transaction.objects.create(
-            user=self.student, course=self.course, amount=5000, reference='R', status='REFUNDED')
-        reply = self.client.post(
-            '/api/payments/webhook/paystack/',
-            json.dumps({'event': 'charge.success', 'data': {'reference': 'R', 'amount': 500000}}),
-            content_type='application/json', HTTP_X_PAYSTACK_SIGNATURE='test-signature')
-        self.assertEqual(reply.status_code, 200)
-        txn.refresh_from_db()
-        self.assertEqual(txn.status, 'REFUNDED')
-        self.assertFalse(CourseEnrollment.objects.exists())

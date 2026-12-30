@@ -1,7 +1,9 @@
+import logging
 import secrets
 from datetime import timedelta
 from django.conf import settings
 from django.contrib.auth import authenticate
+from django.core.files.storage import default_storage
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import status
@@ -23,6 +25,9 @@ from .permissions import IsAdmin
 
 def _generate_code():
     return f'{secrets.randbelow(900000) + 100000}'
+
+
+logger = logging.getLogger(__name__)
 
 
 @transaction.atomic
@@ -267,10 +272,27 @@ class DeleteAccountView(APIView):
     permission_classes = [IsAuthenticated]
 
     def delete(self, request):
+        """Erases who they are. Scores, certificates and payments stay, without a name."""
         user = request.user
-        user.is_active = False
-        user.save(update_fields=['is_active'])
-        return Response({'message': 'Account deactivated.'})
+        avatar = user.avatar.name
+        with transaction.atomic():
+            for personal in (user.todos, user.timetable_entries, user.group_memberships,
+                             user.support_tickets, user.notifications):
+                personal.all().delete()
+            OTPVerification.objects.filter(user=user).delete()
+            user.full_name = 'Deleted student'
+            user.email = f'deleted-{user.pk}@deleted.invalid'
+            user.phone_number = user.university = user.department = user.level = user.bio = ''
+            user.avatar = None
+            user.is_active = user.is_verified = user.is_staff = user.is_superuser = False
+            user.set_unusable_password()  # also ends every login
+            user.save()
+        if avatar:
+            try:
+                default_storage.delete(avatar)
+            except Exception:
+                logger.exception('Could not delete the photo of account %s', user.pk)
+        return Response({'message': 'Account deleted.'})
 
 
 class PromoteUserView(APIView):

@@ -1,5 +1,7 @@
 from unittest.mock import patch
 
+import requests
+
 from django.core.cache import cache
 from django.test import override_settings
 from rest_framework.test import APITestCase
@@ -8,6 +10,7 @@ from apps.announcements.models import Announcement
 from apps.authentication.models import OTPVerification, User
 from apps.courses.models import Category, Course, CourseEnrollment
 from apps.support.models import SupportTicket, TicketReply
+from tellect.throttling import ScopedThrottle
 
 NEW = {'full_name': 'Jeremaiah', 'email': 'j@example.com', 'password': 'Str0ng!Pass9', 'confirm_password': 'Str0ng!Pass9'}
 
@@ -22,6 +25,12 @@ class Base(APITestCase):
 
 
 class LimitTests(Base):
+    def setUp(self):
+        super().setUp()
+        rates = patch.dict(ScopedThrottle.THROTTLE_RATES, login='10/minute')
+        rates.start()
+        self.addCleanup(rates.stop)
+
     def _login(self, email, **headers):
         return self.client.post('/api/auth/login/', {'email': email, 'password': 'x'}, format='json', **headers).status_code
 
@@ -156,3 +165,49 @@ class QueryCountTests(Base):
         few = counts()
         self._add(6)
         self.assertEqual(counts(), few)
+
+
+class BrevoTests(Base):
+    @override_settings(EMAIL_BACKEND='apps.authentication.brevo.EmailBackend', BREVO_API_KEY='k',
+                       DEFAULT_FROM_EMAIL='Tellect Campus <hello@example.com>')
+    def test_codes_go_through_brevo_and_failures_show(self):
+        with patch('apps.authentication.brevo.requests.post') as post:
+            self.assertEqual(self.client.post('/api/auth/register/', NEW, format='json').status_code, 201)
+        sent = post.call_args.kwargs
+        self.assertEqual(sent['headers'], {'api-key': 'k'})
+        self.assertEqual(sent['json']['sender'], {'name': 'Tellect Campus', 'email': 'hello@example.com'})
+        self.assertEqual(sent['json']['to'], [{'email': NEW['email']}])
+        self.assertIn(OTPVerification.objects.get().code, sent['json']['textContent'])
+        refused = requests.Response()
+        refused.status_code = 401
+        with patch('apps.authentication.brevo.requests.post', return_value=refused), \
+                self.assertLogs('apps.authentication.utils', 'ERROR'):
+            reply = self.client.post('/api/auth/register/', {**NEW, 'email': 'k@example.com'}, format='json')
+        self.assertEqual(reply.status_code, 503)
+
+
+class DeleteAccountTests(Base):
+    def test_personal_details_are_erased_and_records_kept(self):
+        self.client.post('/api/auth/register/', NEW, format='json')
+        User.objects.update(is_verified=True, phone_number='+2348012345678', university='FUTA')
+        login = {'email': NEW['email'], 'password': NEW['password']}
+        tokens = self.client.post('/api/auth/login/', login, format='json').data
+        user = User.objects.get()
+        course = Course.objects.create(title='C', description='d', instructor=self.user('t', 'INSTRUCTOR'))
+        CourseEnrollment.objects.create(student=user, course=course)
+        SupportTicket.objects.create(user=user, subject='S', description='My number is 080')
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {tokens['access']}")
+        self.assertEqual(self.client.delete('/api/auth/delete/').status_code, 200)
+
+        user.refresh_from_db()
+        self.assertEqual((user.full_name, user.phone_number, user.university, user.is_active),
+                         ('Deleted student', '', '', False))
+        self.assertNotIn('j@example', user.email)
+        self.assertFalse(SupportTicket.objects.exists())
+        self.assertTrue(CourseEnrollment.objects.filter(student=user).exists())
+        self.assertEqual(self.client.get('/api/auth/profile/').status_code, 401)
+        self.client.credentials()
+        self.assertEqual(self.client.post('/api/auth/token/refresh/', {'refresh': tokens['refresh']}, format='json').status_code, 401)
+        self.assertEqual(self.client.post('/api/auth/login/', login, format='json').status_code, 401)
+        # The address is free again.
+        self.assertEqual(self.client.post('/api/auth/register/', NEW, format='json').status_code, 201)
