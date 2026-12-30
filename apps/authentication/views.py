@@ -32,16 +32,19 @@ def _new_code(user, purpose):
     code = _generate_code()
     OTPVerification.objects.filter(user=user).delete()
     OTPVerification.objects.create(user=user, code=code, is_used=False, purpose=purpose)
-    send_otp_email(user, code, purpose=purpose)
+    if not _shown_in_app(user):
+        send_otp_email(user, code, purpose=purpose)
     return code
 
 
-def _otp_response_data():
-    # Only expose OTP in DEBUG to keep existing tests/clients working locally.
-    # Production never returns the code - it goes via email.
-    if settings.DEBUG:
-        return True
-    return False
+def _shown_in_app(user):
+    """While testing without email, students get their code in the reply. Staff
+    never do: anyone could reset their password with only their address."""
+    return settings.SHOW_CODES_IN_APP and user.role == 'STUDENT' and not user.is_staff and not user.is_superuser
+
+
+def _otp_in_reply(user):
+    return settings.DEBUG or _shown_in_app(user)
 
 
 def _cooldown_remaining(otp):
@@ -85,9 +88,8 @@ class RegisterView(APIView):
                 user = serializer.save()
                 code = _new_code(user, 'verify')
             data = {'message': 'Registration successful. Please verify your email.', 'email': user.email}
-            if _otp_response_data():
+            if _otp_in_reply(user):
                 data['otp'] = code
-                data['debug_only'] = 'OTP is exposed only because DEBUG=True'
             return Response(data, status=status.HTTP_201_CREATED)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
@@ -168,7 +170,7 @@ class ResendOTPView(APIView):
                 )
         code = _new_code(user, 'verify')
         data = {'message': 'If an account exists, a new code was sent.'}
-        if _otp_response_data():
+        if _otp_in_reply(user):
             data['otp'] = code
         return Response(data, status=status.HTTP_200_OK)
 
@@ -313,7 +315,7 @@ class PasswordResetRequestView(APIView):
                 return Response({'message': 'Password reset OTP sent to email.'}, status=status.HTTP_200_OK)
             code = _new_code(user, 'reset')
             data = {'message': 'Password reset OTP sent to email.'}
-            if _otp_response_data():
+            if _otp_in_reply(user):
                 data['otp'] = code
             return Response(data, status=status.HTTP_200_OK)
         except User.DoesNotExist:

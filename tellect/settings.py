@@ -285,6 +285,9 @@ EMAIL_PORT = config('EMAIL_PORT', default=587, cast=int)
 EMAIL_USE_TLS = config('EMAIL_USE_TLS', default=True, cast=bool)
 EMAIL_HOST_USER = config('EMAIL_HOST_USER', default='')
 EMAIL_HOST_PASSWORD = config('EMAIL_HOST_PASSWORD', default='')
+# For testing before email works: the app shows students their code. Anyone can
+# then take over a student account, so it never works in production.
+SHOW_CODES_IN_APP = config('SHOW_CODES_IN_APP', default=False, cast=bool) and ENVIRONMENT != 'production'
 EMAIL_TIMEOUT = config('EMAIL_TIMEOUT', default=10, cast=int)
 DEFAULT_FROM_EMAIL = config('DEFAULT_FROM_EMAIL', default='Tellect Campus <no-reply@tellect.com>')
 FRONTEND_URL = config('FRONTEND_URL', default='http://localhost:3000')

@@ -576,7 +576,7 @@ Interactive OpenAPI documentation (Swagger UI / ReDoc / raw schema).
 | --------- | -------------- |
 | `message` | string         |
 | `email`   | string (email) |
-| `otp`     | string         |
+| `otp`     | string, only with `DEBUG` or `SHOW_CODES_IN_APP` (students) |
 
 
 **Response `400`:** Validation errors
@@ -730,7 +730,7 @@ Interactive OpenAPI documentation (Swagger UI / ReDoc / raw schema).
 | Field     | Type   |
 | --------- | ------ |
 | `message` | string |
-| `otp`     | string |
+| `otp`     | string, only with `DEBUG` or `SHOW_CODES_IN_APP` (students) |
 
 
 ---

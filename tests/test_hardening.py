@@ -64,6 +64,33 @@ class EmailTests(Base):
         self.assertFalse(OTPVerification.objects.exists())
 
 
+@override_settings(SHOW_CODES_IN_APP=True)
+class ShownCodeTests(Base):
+    reset = '/api/auth/password/reset/'
+
+    def test_students_get_their_code_without_any_email(self):
+        with EmailTests.broken as send:
+            reply = self.client.post('/api/auth/register/', NEW, format='json')
+            self.assertEqual(reply.status_code, 201)
+            done = self.client.post('/api/auth/verify-otp/', {'email': NEW['email'], 'code': reply.data['otp']}, format='json')
+            self.assertEqual(done.status_code, 200)
+            self.user('s')
+            self.assertIn('otp', self.client.post(self.reset, {'email': 's@example.com'}, format='json').data)
+        send.assert_not_called()
+
+    def test_staff_codes_are_never_shown(self):
+        self.user('t', 'INSTRUCTOR'), self.user('a', 'ADMIN')
+        User.objects.filter(pk=self.user('p').pk).update(is_staff=True)
+        User.objects.filter(pk=self.user('q').pk).update(is_superuser=True)
+        for name in 'tapq':
+            reply = self.client.post(self.reset, {'email': f'{name}@example.com'}, format='json')
+            self.assertEqual((reply.status_code, 'otp' in reply.data), (200, False))
+
+    @override_settings(SHOW_CODES_IN_APP=False)
+    def test_off_means_off(self):
+        self.assertNotIn('otp', self.client.post('/api/auth/register/', NEW, format='json').data)
+
+
 class PermissionTests(Base):
     def test_a_course_with_students_cannot_be_deleted(self):
         teacher = self.user('t', 'INSTRUCTOR')
